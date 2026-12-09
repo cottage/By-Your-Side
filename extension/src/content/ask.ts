@@ -11,6 +11,7 @@ import { installSonarPinpoint } from "./sonar-pinpoint.js";
 import { installMemoryMark } from "./memory-mark.js";
 import { installPhase2Bridge } from "./phase2-bridge.js";
 import { installPushToTalkKeys } from "./ptt.js";
+import { installCursorAsk } from "./cursor-ask.js";
 import { PTT_CAPSULE, PTT_LEVEL, PTT_WARM, READING_VOICE, type PttCapsuleAction, type ReadingVoiceMessage } from "../shared/ptt.js";
 import { extensionAlive } from "./alive.js";
 import { createElement as icon, ArrowUp, Square, X, PanelRight, Volume2, Ellipsis, Mic, Copy, Check, Sparkles, Languages, SpellCheck, CircleHelp, BookOpenText, MousePointerClick } from 'lucide';
@@ -2079,7 +2080,10 @@ installPhase2Bridge();
     hide();
     restore.hidden = true;
     notes.clear();
+    cursorAsk.close(false);
   };
+
+  const cursorAsk = installCursorAsk();
 
   window.addEventListener('popstate', navigation, { signal });
   const navigationTimer = setInterval(navigation, 1000);
@@ -2110,6 +2114,9 @@ installPhase2Bridge();
         render();
         show(true);
         input.focus();
+      }
+      else if (raw?.type === 'ask-hotkey') {
+        cursorAsk.openAt();
       }
     }
   });

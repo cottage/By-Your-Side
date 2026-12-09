@@ -17,6 +17,7 @@ import { installPageInteractions } from "./page-interactions.js";
 import { registerToolPage } from "./tool-page.js";
 import { pageTranslation } from "./exec/page-translation.js";
 import { installReading } from "./reading.js";
+import { installCursorAsk } from "./cursor-ask.js";
 import type { ReadingRecord } from "../shared/reading-state.js";
 import type { AgentRunState, ClientMessage, HostFeatures, ModelOption, PageContext, ServerMessage, TeamFrozenMember, TeamMemberPhase, TeamMemberView, ToolName } from "../../../shared/protocol.js";
 import { isPttPageMessage, PTT_LEVEL, PTT_TARGET, PTT_WARM, READING_VOICE, type ReadingVoiceMessage, type PttCapsuleAction, type PttCommand, type PttLevelMessage, type PttPageMessage, type PttReply } from "../shared/ptt.js";
@@ -282,6 +283,10 @@ const transport = new Uplink({
 
  return; }
 
+   if (msg.type === "cursor_ask_result") { cursorAsk.receive(msg);
+
+ return; }
+
    if (msg.type === "reading_route_result") { reading.routed(msg);
 
  return; }
@@ -354,6 +359,15 @@ const reading = installReading({
   voice: pttVoice,
   act: (id, text, context) => controller(id).spoken(text, context, undefined, true),
   stopTask: id => controller(id).stop(),
+});
+
+const cursorAsk = installCursorAsk({
+  send: message => transport.sendClientMessage(message),
+  conversationForWindow,
+  act: (id, text, context) => controller(id).spoken(text, context, undefined, true),
+  openPanel: async (tab) => {
+    if (tab.windowId !== undefined) await chrome.sidePanel.open({ windowId: tab.windowId }).catch(() => {});
+  },
 });
 
 const connector = installConnector({

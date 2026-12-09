@@ -2,6 +2,7 @@ import { isDemonstrationLabel, isDemonstrationPlan, isDemonstratedStep, isWebDem
 import { isReadingClientMessage, isReadingEvent, isReadingKindResult, isReadingRouteResult, isReadingTranscript, type ReadingClientMessage, type ReadingEvent, type ReadingKindResult, type ReadingRouteResult, type ReadingTranscript } from "./reading.js";
 import { isNudgeClientMessage, isNudgeResult, type NudgeClientMessage, type NudgeResult } from "./nudge.js";
 import { isBrowseHabitClientMessage, isBrowseHabitResult, type BrowseHabitClientMessage, type BrowseHabitResult } from "./browse-habits.js";
+import { isCursorAskClientMessage, isCursorAskResult, type CursorAskClientMessage, type CursorAskResult } from "./cursor-ask.js";
 import { isExecutionFeedback } from "./execution-feedback.js";
 
 import { isMemoryEntry, isMemoryScope, MEMORY_TEXT_MAX, isStoredMemoryEntry, normalizeMemoryHostname, upgradeMemoryEntry, validMemoryId, validMemoryText, validMemoryVersion, type MemoryEntry, type MemoryScope } from "./memory.js";
@@ -266,6 +267,7 @@ export type ClientMessage = ConversationEnvelope & (
   | ReadingClientMessage
   | NudgeClientMessage
   | BrowseHabitClientMessage
+  | CursorAskClientMessage
   | { type: "memory_list"; requestId: string }
   | { type: "memory_update"; requestId: string; id: string; expectedVersion: number; text: string; scope: MemoryScope }
   | { type: "memory_forget"; requestId: string; id: string; expectedVersion: number }
@@ -375,6 +377,7 @@ export type ServerMessage = ConversationEnvelope & {epochs?:Record<string,number
   | ReadingKindResult
   | NudgeResult
   | BrowseHabitResult
+  | CursorAskResult
   | {type:'task_control';requestId:string;action:'pause'|'resume'|'abort';runId:string;scope?:'task'|'page';tabId?:number;ask?:string;targets?:string[]}
   | {type:'task_control_ack';requestId:string;action:'abort';ok:boolean}
   | VoiceServerMessage
@@ -809,6 +812,7 @@ const SELF_CHECKED_CLIENT: { [T in ClientMessage["type"]]?: (msg: ClientOf<T>) =
   nudge_validate: isNudgeClientMessage,
   browse_habit_request: isBrowseHabitClientMessage,
   browse_habit_ask: isBrowseHabitClientMessage,
+  cursor_ask_request: isCursorAskClientMessage,
 };
 
 type MemoryClientType = Extract<ClientMessage["type"], `memory_${string}`>;
@@ -961,6 +965,7 @@ const SELF_CHECKED_SERVER: { [T in ServerMessage["type"]]?: (msg: ServerOf<T>) =
   reading_route_result: (msg) => isReadingRouteResult(msg),
   reading_kind_result: (msg) => isReadingKindResult(msg),
   browse_habit_result: (msg) => isBrowseHabitResult(msg),
+  cursor_ask_result: (msg) => isCursorAskResult(msg),
   task_control: (msg) => validRequestId(msg.requestId)&&taskId(msg.runId)&&['pause','resume','abort'].includes(msg.action)&&(msg.scope===undefined||msg.scope==='task'||msg.scope==='page')&&(msg.tabId===undefined||Number.isSafeInteger(msg.tabId)&&msg.tabId>0)&&(msg.ask===undefined||typeof msg.ask==='string'&&msg.ask.length<=200)&&(msg.targets===undefined||Array.isArray(msg.targets)&&msg.targets.length<=6&&msg.targets.every(t=>typeof t==='string'&&t.length<=200)),
   task_control_ack: (msg) => validRequestId(msg.requestId)&&msg.action==='abort'&&typeof msg.ok==='boolean',
   voice: (msg) => isVoiceServerMessage(msg),

@@ -1491,7 +1491,12 @@ import { MODE_FRAMES, resolvePreset } from "../vendor/thinking-orbs.js";
     el.className = textRange ? "mark text" : isSketch ? `mark sketch ${motion === "boil" ? "boil" : "grow"}` : "mark";
     const node = anchor instanceof Range ? anchor.commonAncestorContainer : anchor;
     const element = node instanceof Element ? node : node?.parentElement;
-    if (element) el.style.setProperty("--mark-ink", getComputedStyle(element).color);
+    if (element) {
+      const ownBg = getComputedStyle(element).backgroundColor;
+      const opaqueControl = element.matches("button,a,input,[role=button]") && ownBg !== "transparent" && !/rgba\(\s*0\s*,\s*0\s*,\s*0\s*,\s*0\s*\)/.test(ownBg);
+      const inkSource = opaqueControl && element.parentElement ? element.parentElement : element;
+      el.style.setProperty("--mark-ink", getComputedStyle(inkSource).color);
+    }
     el.classList.toggle("guidance", !explainText);
     el.style.setProperty("--c", inst.color);
 

@@ -2241,6 +2241,15 @@ return receipt;
       return true;
     }
 
+    if (message.type === 'cursor_ask_request') {
+      const entry = await this.entryOrDefault(message.conversationId);
+      const result = entry
+        ? await entry.runtime.session.answerCursorAsk(message)
+        : { type: 'cursor_ask_result' as const, requestId: message.requestId, ok: false, reply: '', error: '助手尚未连上，请先连接模型。' };
+      this.emit(result);
+      return true;
+    }
+
     if (message.type === 'reading_kind') {
       let kind: ReadingKind = 'none';
       try {
