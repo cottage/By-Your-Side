@@ -108,11 +108,11 @@ export async function readMemoryDocuments(): Promise<Record<string, string>> {
 function withDocumentLocks<T>(fn: () => Promise<T>, index = 0): Promise<T> {
   const keys: readonly string[] = [...BACKUP_DOCUMENTS, BROWSE_ON_KEY];
   const key = keys[index];
-  return key ? navigator.locks.request(`${DB_NAME}:${key}`, () => withDocumentLocks(fn, index + 1)) : fn();
+  return key ? navigator.locks.request(`${MEMORY_DB_NAME}:${key}`, () => withDocumentLocks(fn, index + 1)) : fn();
 }
 
 export function writeBrowseSetting(value: boolean): Promise<void> {
-  return navigator.locks.request(`${DB_NAME}:${BROWSE_ON_KEY}`, async () => {
+  return navigator.locks.request(`${MEMORY_DB_NAME}:${BROWSE_ON_KEY}`, async () => {
     if (await readRestoreJournal()) throw new Error("记忆恢复尚未完成，请稍后重试。");
     await markMemoryBackupDirty();
     await chrome.storage.local.set({ [BROWSE_ON_KEY]: value });
