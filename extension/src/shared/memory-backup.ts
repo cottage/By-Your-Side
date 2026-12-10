@@ -21,7 +21,7 @@ export function isBackupDocumentKey(key: string): boolean { return BACKUP_DOCUME
 const FORMAT = "by-your-side-memory-backup";
 const VERSION = 1;
 
-const DB_NAME = "sideagent-memory";
+export const MEMORY_DB_NAME = "sideagent-memory";
 const STORE = "kv";
 export const MEMORY_RESTORE_JOURNAL = "memory-restore-journal-v1";
 export const MEMORY_BACKUP_DIRTY = "memory-backup-dirty-v1";
@@ -73,7 +73,7 @@ export function backupFileName(installAt: number): string {
 
 export function openMemoryDb(): Promise<IDBDatabase> {
   return new Promise((resolve, reject) => {
-    const req = indexedDB.open(DB_NAME, 1);
+    const req = indexedDB.open(MEMORY_DB_NAME, 1);
 
     req.onupgradeneeded = () => { if (!req.result.objectStoreNames.contains(STORE)) req.result.createObjectStore(STORE); };
     req.onsuccess = () => resolve(req.result);

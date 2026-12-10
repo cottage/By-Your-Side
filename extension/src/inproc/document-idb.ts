@@ -1,5 +1,5 @@
 import { InProcessLock, type DocumentPersistence } from "@sideagent/agent/browser-core";
-import { MEMORY_BACKUP_DIRTY, MEMORY_CHANGED, MEMORY_RESTORE_JOURNAL, isBackupDocumentKey, openMemoryDb } from "../shared/memory-backup.js";
+import { MEMORY_DB_NAME, MEMORY_BACKUP_DIRTY, MEMORY_CHANGED, MEMORY_RESTORE_JOURNAL, isBackupDocumentKey, openMemoryDb } from "../shared/memory-backup.js";
 
 const STORE = "kv";
 
@@ -44,7 +44,7 @@ export class IdbDocument implements DocumentPersistence {
   exclusive<T>(fn: () => Promise<T>): Promise<T> {
     const locks = (globalThis.navigator as Navigator | undefined)?.locks;
 
-    return this.lock.run(() => locks ? locks.request(`${DB_NAME}:${this.key}`, fn) : fn());
+    return this.lock.run(() => locks ? locks.request(`${MEMORY_DB_NAME}:${this.key}`, fn) : fn());
   }
 
   async write(text: string, commitGuard?: () => boolean): Promise<void> {
