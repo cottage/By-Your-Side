@@ -20,8 +20,6 @@ export const UNIQUE_TEXT = "SIDEAGENT_ACCEPTANCE_UNIQUE_TEXT_20260904";
 
 export const INC_BUTTON_ID = "inc-btn";
 
-export const INC_BUTTON_LABEL = "Add one";
-
 export const INPUT_ID = "note-input";
 
 export const FILL_VALUE = "acceptance-fill-ok";
@@ -60,20 +58,6 @@ export const FAILURE = {
   unexpected: "unexpected",
 };
 
-export const USER_BLOCKED_ERROR = "页面现在归你，操作未执行";
-
-export const LEAD_MARK = "lead";
-
-export const WORKER_MARK = "wiki";
-
-export const USER_LEAD_MARK = "user-lead";
-
-export const USER_WORKER_MARK = "user-wiki";
-
-export const TEAM_LEAD_SESSION = "main";
-
-export const TEAM_WORKER_SESSION = "wiki";
-
 const repoRoot = join(dirname(fileURLToPath(import.meta.url)), "..", "..");
 
 export function extensionIdFromKey(key) {
@@ -91,14 +75,6 @@ export function sideagentExtensionId() {
   if (!manifest.key) throw new Error("extension/manifest.json 缺少 key 字段，无法确定扩展 ID");
 
   return extensionIdFromKey(manifest.key);
-}
-
-export function fixturePath() {
-  return join(repoRoot, "scripts/acceptance/fixtures/index.html");
-}
-
-export function loadFixtureHtml() {
-  return readFileSync(fixturePath(), "utf8");
 }
 
 export function recoveryChromeMain() {

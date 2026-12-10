@@ -2337,7 +2337,7 @@ import { MODE_FRAMES, resolvePreset } from "../vendor/thinking-orbs.js";
       mainRemote = remote.shift()!;
       view = { tone: "away", a: "在", b: mainRemote.title, end: "arrow", hint: "切换到那一页" };
     } else if (taskPill) view = pillView(taskPill);
-    else if (entryPeek && !voiceHere) view = entryView();
+    else if (entryPeek) view = entryView();
 
     entryShown = view?.tone === "idle";
 

@@ -176,19 +176,18 @@ let openedConnection: InprocModelConfig | null = null;
 let openedCredential: unknown;
 type ConnectionDraft = { baseUrl: string; key: string; modelId: string; changingKey: boolean; openedBaseUrl: string; openedConnection: InprocModelConfig | null; openedCredential: unknown };
 const connectionDrafts = new Map<string, ConnectionDraft>();
-let formDirty = false;
+type ConnectionEditState = "clean" | "dirty" | "justSaved";
+let connectionEdit: ConnectionEditState = "clean";
 type ConnectionFormPhase = "idle" | "testing" | "saving";
 let formPhase: ConnectionFormPhase = "idle";
-let justSaved = false;
 
 function rememberConnectionDraft(): void {
-  if (!selected || !formDirty) return;
+  if (!selected || connectionEdit !== "dirty") return;
   connectionDrafts.set(selected.id, { baseUrl: baseUrlInput.value, key: keyInput.value, modelId: modelInput.value, changingKey, openedBaseUrl, openedConnection, openedCredential });
 }
 
 function markConnectionDraft(): void {
-  formDirty = true;
-  justSaved = false;
+  connectionEdit = "dirty";
   renderSaveLabel();
   rememberConnectionDraft();
 }
@@ -368,7 +367,7 @@ function closeForm(restoreFocus = true): void {
   const returnTo = openKey;
   rememberConnectionDraft();
   cancelProbe();
-  justSaved = false;
+  if (connectionEdit === "justSaved") connectionEdit = "clean";
   login?.abort();
   login = null;
   keyInput.value = "";
@@ -463,9 +462,8 @@ function select(choice: ProviderChoice): void {
   selected = choice;
   openKey = entryOf(choice.id)?.key ?? null;
   changingKey = pending?.changingKey ?? false;
-  formDirty = !!pending;
+  connectionEdit = pending ? "dirty" : "clean";
   form.hidden = false;
-  justSaved = false;
   renderSaveLabel();
   connectionHeading.textContent = labelOf(choice.id);
   connectionDialog.append(form);
@@ -723,7 +721,7 @@ const TEST_TIMEOUT_REASON = (): string => `${probeTimeoutLead()}。服务商可�
 const SAVE_TIMEOUT_REASON = (): string => `${probeTimeoutLead()}，密钥没有保存。原连接和输入都保留，可能是网络或服务繁忙，稍后重试。`;
 
 function renderSaveLabel(): void {
-  saveButton.textContent = formPhase === "testing" ? "正在验证…" : formPhase === "saving" ? "正在保存…" : justSaved ? "已保存" : selected && savedConnections.has(selected.id) ? "验证并更新" : "验证并保存";
+  saveButton.textContent = formPhase === "testing" ? "正在验证…" : formPhase === "saving" ? "正在保存…" : connectionEdit === "justSaved" ? "已保存" : selected && savedConnections.has(selected.id) ? "验证并更新" : "验证并保存";
 }
 
 function setFormPhase(phase: ConnectionFormPhase): void {
@@ -777,7 +775,7 @@ function rejectsConfig(raw: string): boolean {
 }
 
 async function runProbe(): Promise<ProbeOk | ProbeFail> {
-  justSaved = false;
+  if (connectionEdit === "justSaved") connectionEdit = "clean";
   const value = draft();
 
   if (!value.ok) return { ok: false, local: value.error };
@@ -915,9 +913,8 @@ async function finishSave(result: ProbeOk | ProbeFail): Promise<void> {
     return setStatus(modelStatus, "没有保存：连接可能已在别处变动。修改已保留，请重新打开并核对。", "err");
   }
   savedConnections.set(value.config.provider, value.config);
-  justSaved = true;
+  connectionEdit = "justSaved";
   connectionDrafts.delete(value.config.provider);
-  formDirty = false;
   openedConnection = value.config;
   if (value.config.provider === CUSTOM_PROVIDER_ID) openedBaseUrl = value.config.baseUrl ?? "";
   await reload();
@@ -1689,22 +1686,22 @@ function styleDraft<T extends { id: string }>(
   let saved = initial;
   let revision = 0;
   let commits = 0;
-  let dirty = false;
-  let editingCustom = false;
-  const renderCurrent = () => render(saved, editingCustom ? "custom" : undefined);
+  type Editor = "savedSelection" | "customSelection" | "editingCustomDraft" | "savedSelectionWithDraft";
+  let editor: Editor = "savedSelection";
+  const dirty = () => editor === "editingCustomDraft" || editor === "savedSelectionWithDraft";
+  const renderCurrent = () => render(saved, editor === "customSelection" || editor === "editingCustomDraft" ? "custom" : undefined);
 
   return {
-    dirty: () => dirty,
+    dirty,
     commits: () => commits,
     openCustom() {
       revision++;
-      editingCustom = true;
+      editor = dirty() ? "editingCustomDraft" : "customSelection";
       renderCurrent();
     },
     edit() {
       revision++;
-      dirty = true;
-      editingCustom = true;
+      editor = "editingCustomDraft";
       setStatus(status, "有修改还没保存。");
     },
     sync(value: T, observedCommit: number) {
@@ -1720,8 +1717,7 @@ function styleDraft<T extends { id: string }>(
           saved = value;
           commits++;
           if (submitted !== revision) return;
-          editingCustom = false;
-          if (value.id === "custom") dirty = false;
+          editor = value.id !== "custom" && dirty() ? "savedSelectionWithDraft" : "savedSelection";
           renderCurrent();
           setStatus(status, success, "ok");
         });
@@ -1824,7 +1820,7 @@ function renderTranslationStyles(saved: TranslationStyle, picked: TranslationSty
 translationStyleInput.addEventListener("input", () => { translationDraft.edit(); translationStyleCount.textContent = `${translationStyleInput.value.length}/${CUSTOM_TRANSLATION_STYLE_MAX_CHARS}`; });
 
 addEventListener("beforeunload", (event) => {
-  if (!connectionDrafts.size && !formDirty && !voiceInput.value && !speechInput.value && !personaDraft.dirty() && !translationDraft.dirty()
+  if (!connectionDrafts.size && connectionEdit !== "dirty" && !voiceInput.value && !speechInput.value && !personaDraft.dirty() && !translationDraft.dirty()
     && $("dictation-status").dataset.unsaved !== "true") return;
   event.preventDefault();
   event.returnValue = "";

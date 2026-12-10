@@ -126,16 +126,15 @@ function hoverCaption(h: CursorHoverInfo): string {
 
 export function installCursorAsk() {
   let pointer: CursorHoverInfo = { x: Math.round(innerWidth / 2), y: Math.round(innerHeight / 3), tag: "body", text: "" };
-  let open = false;
-  let phase: Phase | null = null;
+  let phase: Phase | "closed" | "loading_while_closed" = "closed";
+  const isOpen = () => phase !== "closed" && phase !== "loading_while_closed";
   let question = "";
   let reply = "";
   let pointedRef: string | null = null;
   let pointedRect: { x: number; y: number; width: number; height: number } | null = null;
   let label: string | null = null;
   let usedImage = false;
-  let needsConsent = false;
-  let reason = "";
+  let consentReason: string | null = null;
   let reqSeq = 0;
 
   let host: HTMLDivElement | null = null;
@@ -158,7 +157,7 @@ export function installCursorAsk() {
     if (moveRaf) return;
     moveRaf = requestAnimationFrame(() => {
       moveRaf = 0;
-      if (!open) updatePointer(lastClientX, lastClientY);
+      if (!isOpen()) updatePointer(lastClientX, lastClientY);
     });
   }, { passive: true });
 
@@ -213,10 +212,8 @@ export function installCursorAsk() {
 
   const close = (clearMarks = false) => {
     reqSeq++;
-    open = false;
-    phase = null;
-    needsConsent = false;
-    reason = "";
+    phase = "closed";
+    consentReason = null;
 
     if (card) card.hidden = true;
     if (clearMarks && extensionAlive()) {
@@ -232,9 +229,8 @@ export function installCursorAsk() {
     if (!trimmed || !extensionAlive()) return;
     const seq = ++reqSeq;
     question = trimmed;
-    needsConsent = false;
-    reason = "";
-    phase = "loading";
+    consentReason = null;
+    phase = isOpen() ? "loading" : "loading_while_closed";
     render();
 
     try {
@@ -245,12 +241,11 @@ export function installCursorAsk() {
         allowSensitive,
       })) as Record<string, unknown> | undefined;
 
-      if (seq !== reqSeq || !open) return;
+      if (seq !== reqSeq || !isOpen()) return;
 
       if (res?.needsConsent === true) {
         phase = "consent";
-        needsConsent = true;
-        reason = typeof res.reason === "string" ? res.reason : "敏感页面默认不外发页面文字和截图。";
+        consentReason = typeof res.reason === "string" ? res.reason : "敏感页面默认不外发页面文字和截图。";
         render();
 
         return;
@@ -275,7 +270,7 @@ export function installCursorAsk() {
       phase = res.action === "task" ? "task" : "answer";
       render();
     } catch {
-      if (seq !== reqSeq || !open) return;
+      if (seq !== reqSeq || !isOpen()) return;
       phase = "error";
       reply = "扩展连接已断开，请刷新页面后重试。";
       render();
@@ -309,7 +304,7 @@ export function installCursorAsk() {
   const render = () => {
     ensureHost();
 
-    if (!card || !open) return;
+    if (!card || !isOpen()) return;
     card.hidden = false;
     card.replaceChildren();
 
@@ -360,7 +355,7 @@ export function installCursorAsk() {
       msg.className = "consent-msg";
       msg.append(icon(ShieldAlert));
       const text = document.createElement("span");
-      text.textContent = reason;
+      text.textContent = consentReason;
       msg.append(text);
       const actions = document.createElement("div");
       actions.className = "actions";
@@ -434,21 +429,19 @@ export function installCursorAsk() {
   const openAt = (x?: number, y?: number) => {
     if (typeof x === "number" && typeof y === "number") updatePointer(x, y);
     else updatePointer(lastClientX, lastClientY);
-    open = true;
     phase = "compose";
     question = "";
     reply = "";
     pointedRef = null;
     pointedRect = null;
-    needsConsent = false;
-    reason = "";
+    consentReason = null;
     render();
   };
 
   addEventListener("keydown", (e) => {
     if (!e.isTrusted) return;
 
-    if (e.key === "Escape" && open) {
+    if (e.key === "Escape" && isOpen()) {
       e.preventDefault();
       e.stopPropagation();
       close(false);
@@ -463,7 +456,7 @@ export function installCursorAsk() {
   }, true);
 
   addEventListener("pointerdown", (e) => {
-    if (!open || !host) return;
+    if (!isOpen() || !host) return;
     const path = e.composedPath();
 
     if (!path.includes(host)) close(false);
@@ -473,19 +466,19 @@ export function installCursorAsk() {
   ns.openCursorAsk = (x?: number, y?: number) => openAt(x, y);
   ns.submitCursorAsk = (q: string, allowSensitive?: boolean) => submit(q, allowSensitive === true);
   ns.cursorAskState = (): CursorAskStateView => {
-    const r = open && card && !card.hidden ? card.getBoundingClientRect() : null;
+    const r = isOpen() && card && !card.hidden ? card.getBoundingClientRect() : null;
 
     return {
-      open,
-      phase,
+      open: isOpen(),
+      phase: phase === "closed" ? null : phase === "loading_while_closed" ? "loading" : phase,
       hover: pointer,
       question,
       reply,
       pointedRef,
       label,
       usedImage,
-      needsConsent,
-      reason,
+      needsConsent: consentReason !== null,
+      reason: consentReason ?? "",
       rect: r ? { x: Math.round(r.x), y: Math.round(r.y), width: Math.round(r.width), height: Math.round(r.height) } : null,
     };
   };

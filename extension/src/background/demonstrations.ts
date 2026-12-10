@@ -5,9 +5,9 @@ import { isPanelUrl } from "../shared/panel-url.js";
 interface Capture extends WebDemonstration {
   id: string;
   port: chrome.runtime.Port;
-  picking: boolean;
+  mode: { phase: "recording" | "picking" }
+    | { phase: "repair"; target: NonNullable<Extract<DemonstrationControl, { type: "start" }>["repair"]> };
   pending: Promise<void>;
-  repair?: NonNullable<Extract<DemonstrationControl, { type: "start" }>["repair"]>;
 }
 
 export function installDemonstrations(busy: (tabId: number) => Promise<boolean>): void {
@@ -32,26 +32,29 @@ export function installDemonstrations(busy: (tabId: number) => Promise<boolean>)
 
   chrome.runtime.onConnect.addListener(port => {
     if (port.name !== DEMONSTRATION_PORT || port.sender?.id !== chrome.runtime.id || !isPanelUrl(port.sender.url)) return;
-    let tabId: number | undefined;
-    let own: Capture | undefined;
-    let connected = true;
+    type PortClaim = { phase: "available" | "disconnected" }
+      | { phase: "claimed"; tabId: number; capture: Capture };
+    let claim: PortClaim = { phase: "available" };
     const error = (message: string) => tell(port, { type: "error", message });
 
     const start = async (message: Extract<DemonstrationControl, { type: "start" }>): Promise<void> => {
       const { tabId: requested, repair } = message;
       const tab = await chrome.tabs.get(requested);
       const occupied = await busy(requested);
-      if (!connected || own || sessions.has(requested) || occupied) throw new Error("这个网页正在使用，请先结束当前任务或示范。");
+      if (claim.phase !== "available" || sessions.has(requested) || occupied) throw new Error("这个网页正在使用，请先结束当前任务或示范。");
       const url = tab.url && new URL(tab.url);
       const startPath = url && demonstrationPath(url);
       if (!tab.active || tab.incognito || !url || !startPath || !["http:", "https:"].includes(url.protocol)) throw new Error("请在当前窗口打开要示范的网页。");
 
       if (repair && (!isDemonstratedStep(repair.step) || repair.step.path !== startPath || repair.site !== url.origin)) throw new Error("先打开这一步原来的网页，再点选正确位置。");
-      tabId = requested;
-      own = { id: crypto.randomUUID(), site: url.origin, startPath, steps: [], picking: !!repair, pending: Promise.resolve(), port, ...(repair ? { repair } : {}) };
-      sessions.set(tabId, own);
-      if (await page(tabId, own.id, repair ? true : undefined, repair?.step.action)) tell(port, { type: repair ? "picking" : "started" });
-      else end(tabId, own, { type: "error", message: "网页还未准备好，请刷新网页后再试。" });
+      const capture: Capture = {
+        id: crypto.randomUUID(), site: url.origin, startPath, steps: [], port, pending: Promise.resolve(),
+        mode: repair ? { phase: "repair", target: repair } : { phase: "recording" },
+      };
+      claim = { phase: "claimed", tabId: requested, capture };
+      sessions.set(requested, capture);
+      if (await page(requested, capture.id, repair ? true : undefined, repair?.step.action)) tell(port, { type: repair ? "picking" : "started" });
+      else end(requested, capture, { type: "error", message: "网页还未准备好，请刷新网页后再试。" });
     };
 
     port.onMessage.addListener((message: DemonstrationControl) => {
@@ -60,14 +63,13 @@ export function installDemonstrations(busy: (tabId: number) => Promise<boolean>)
 
         return;
       }
-      const targetTab = tabId;
-      const capture = own;
-      if (targetTab === undefined || !capture || capture.repair) return;
+      if (claim.phase !== "claimed" || claim.capture.mode.phase === "repair") return;
+      const { tabId: targetTab, capture } = claim;
       if (message?.type === "pick") enqueue(targetTab, capture, async () => {
-        capture.picking = true;
+        capture.mode = { phase: "picking" };
         if (await page(targetTab, capture.id, true)) tell(port, { type: "picking" });
         else {
-          capture.picking = false;
+          capture.mode = { phase: "recording" };
           error("请等网页打开后，再点选结果区域。");
         }
       });
@@ -79,8 +81,9 @@ export function installDemonstrations(busy: (tabId: number) => Promise<boolean>)
     });
 
     port.onDisconnect.addListener(() => {
-      connected = false;
-      if (tabId !== undefined && own) end(tabId, own);
+      const previous = claim;
+      claim = { phase: "disconnected" };
+      if (previous.phase === "claimed") end(previous.tabId, previous.capture);
     });
   });
 
@@ -90,7 +93,7 @@ export function installDemonstrations(busy: (tabId: number) => Promise<boolean>)
     const capture = sessions.get(tabId);
     if (!capture || !sender.url || new URL(sender.url).origin !== capture.site) return;
     if (message?.type === "web-demonstration-ready") {
-      if (!capture.repair) void page(tabId, capture.id, capture.picking ? true : undefined);
+      if (capture.mode.phase !== "repair") void page(tabId, capture.id, capture.mode.phase === "picking" ? true : undefined);
       return;
     }
     if (message?.id !== capture.id) return;
@@ -98,8 +101,8 @@ export function installDemonstrations(busy: (tabId: number) => Promise<boolean>)
       if (message.type === "web-demonstration-blocked") {
         if (message.reason === "toggle") end(tabId, capture, { type: "error", message: "示范暂不支持复选框或单选按钮。已结束这次示范。" });
         else if (message.reason === "unsafe") end(tabId, capture, { type: "error", message: "这一步需要你亲自操作，不能加入技能。" });
-        else if (capture.picking && !capture.repair) {
-          capture.picking = false;
+        else if (capture.mode.phase === "picking") {
+          capture.mode = { phase: "recording" };
           tell(capture.port, { type: "error", message: "请点一个可唯一识别的结果区域。" });
         } else end(tabId, capture, { type: "error", message: "这一步涉及提交或无法唯一定位，可以回到网页起点重新示范。" });
 
@@ -112,8 +115,8 @@ export function installDemonstrations(busy: (tabId: number) => Promise<boolean>)
         end(tabId, capture, { type: "error", message: "助手接手了网页，示范已结束。" });
         return;
       }
-      const repair = capture.repair;
-      if (repair) {
+      if (capture.mode.phase === "repair") {
+        const repair = capture.mode.target;
         if (message.step.action === repair.step.action && message.step.path === repair.step.path) end(tabId, capture, { type: "replacement", step: message.step });
 
         return;
@@ -124,10 +127,10 @@ export function installDemonstrations(busy: (tabId: number) => Promise<boolean>)
         end(tabId, capture, { type: "error", message: "示范步骤已达到上限，请把查询拆成较短的流程。" });
         return;
       }
-      if (message.step.action === "read" && !capture.picking) return;
+      if (message.step.action === "read" && capture.mode.phase !== "picking") return;
       capture.steps.push(message.step);
       if (message.step.action === "read") {
-        capture.picking = false;
+        capture.mode = { phase: "recording" };
         tell(capture.port, { type: "picked" });
       }
     });

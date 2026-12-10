@@ -14,7 +14,6 @@ const MAX_CACHE = 256;
 class CodeHighlighter {
   private worker: Worker | null = null;
   private cache = new Map<string, string>();
-  private inFlight = new Set<string>();
   private queued = new Map<string, { code: string; lang: string; onReady: ReadyCallback }>();
   private active = new Map<string, ReadyCallback>();
   private reqId = 0;
@@ -75,7 +74,7 @@ class CodeHighlighter {
     const cached = this.getCache(lang, code);
 
     if (cached !== undefined) return cached;
-    if (this.inFlight.has(key)) {
+    if (this.active.has(key)) {
       this.queued.set(key, { code, lang, onReady });
 
       return null;
@@ -86,7 +85,6 @@ class CodeHighlighter {
   }
 
   private dispatch(key: string, code: string, lang: string, onReady: ReadyCallback): void {
-    this.inFlight.add(key);
     this.active.set(key, onReady);
     if (this.worker) {
       this.reqId += 1;
@@ -101,7 +99,6 @@ class CodeHighlighter {
 
   private finish(res: HighlightResult): void {
     this.putCache(res.lang, res.code, res.html);
-    this.inFlight.delete(res.key);
     const cb = this.active.get(res.key);
 
     this.active.delete(res.key);

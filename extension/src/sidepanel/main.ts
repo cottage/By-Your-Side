@@ -34,6 +34,7 @@ import { Camera, SquareDashedMousePointer, Paperclip } from "lucide";
 import { ChevronRight, ArrowDown, Globe, PenLine, MousePointerClick, List, Brain, FileText, TextQuote, Keyboard, SquareTerminal, Workflow, Eye, ListChecks, Highlighter, ArrowLeftRight, X as XIcon, Languages, Download, Users, Bookmark, Wrench, Search } from "lucide";
 import {
   StepChain,
+  clip as clipTitle,
   chipState,
   describeTool,
   actionCardLabel,
@@ -76,7 +77,7 @@ import { panelLive, shouldFinishRunOnDisconnect } from "../../../shared/control.
 import { isWriteTool } from "../../../shared/effect-policy.js";
 import { conversationDayGroup, conversationOutcome, conversationRelativeTime, otherTaskCopy, resultCardCopy } from "./selectors.js";
 import { liveStatus, runMetaLine, STEER_OTHER_WAY } from "../../../shared/run-status.js";
-import { TaskBar, stateHeadline } from "./task-bar.js";
+import { TaskBar, hostOf, stateHeadline } from "./task-bar.js";
 import { mountComposerGlide } from "./composer-glide.js";
 import type { TaskView } from "../../../shared/task-view.js";
 import { plainStep } from "../../../shared/user-facing.js";
@@ -180,8 +181,8 @@ function askPageRefs<T extends string[] | boolean>(message: PanelToBg & { id: st
     const timer = setTimeout(() => { pageRefWaits.delete(message.id); done((message.kind === "page_refs_check" ? [] : false) as T); }, 8_000);
     pageRefWaits.set(message.id, (value) => { clearTimeout(timer); done(value as T); });
 
-    if (!port) { pageRefWaits.get(message.id)?.(message.kind === "page_refs_check" ? [] : false); pageRefWaits.delete(message.id); return; }
-    port.postMessage(message);
+    if (!channel.port) { pageRefWaits.get(message.id)?.(message.kind === "page_refs_check" ? [] : false); pageRefWaits.delete(message.id); return; }
+    channel.port.postMessage(message);
   });
 }
 
@@ -624,11 +625,9 @@ function takeConversationCreation(id: string) {
   return completed;
 }
 
-let bootFreshSession = true;
-
+type BootDecision = { phase: "pending" | "decided" } | { phase: "retry_scheduled"; timer: ReturnType<typeof setTimeout> };
+let bootDecision: BootDecision = { phase: "pending" };
 let bootInheritedId: string | null = null;
-
-let bootDecisionTimer: ReturnType<typeof setTimeout> | null = null;
 
 let bootCreateTimer: ReturnType<typeof setTimeout> | null = null;
 
@@ -860,7 +859,7 @@ function noteModelPresence(model: string | undefined, models: ModelOption[] | un
   modelConnected = hostReportedModel || modelSaved === true;
   paintStarterModelState();
 
-  if (bootFreshSession && !modelConnected && bootInheritedId !== null) resolveBootSession(bootInheritedId, conversations.size > 0);
+  if (bootDecision.phase !== "decided" && !modelConnected && bootInheritedId !== null) resolveBootSession(bootInheritedId, conversations.size > 0);
 
   if (was !== false || !hostReportedModel) return;
   const pending = resendAfterConnect.get(selectedConversationId);
@@ -1221,12 +1220,12 @@ function selectConversation(id: string, notify = true, previousDraft: string | n
   taskBar.reset();
   queryTaskView();
 
-  if (notify) port?.postMessage({ kind: "select_conversation", conversationId: id } satisfies PanelToBg);
-  port?.postMessage({ kind: "sync", conversationId: id, afterSeq: lastHistorySeq } satisfies PanelToBg);
+  if (notify) channel.port?.postMessage({ kind: "select_conversation", conversationId: id } satisfies PanelToBg);
+  channel.port?.postMessage({ kind: "sync", conversationId: id, afterSeq: lastHistorySeq } satisfies PanelToBg);
 }
 
 function resolveBootSession(inheritedId: string, listKnown: boolean): void {
-  if (!bootFreshSession) return;
+  if (bootDecision.phase === "decided") return;
   bootInheritedId = inheritedId;
   const inherited = conversations.get(inheritedId);
   const noModel = modelConnected === false;
@@ -1253,20 +1252,15 @@ function resolveBootSession(inheritedId: string, listKnown: boolean): void {
 }
 
 function finishBootSession(): void {
-  bootFreshSession = false;
-
-  if (bootDecisionTimer !== null) {
-    clearTimeout(bootDecisionTimer);
-    bootDecisionTimer = null;
-  }
+  if (bootDecision.phase === "retry_scheduled") clearTimeout(bootDecision.timer);
+  bootDecision = { phase: "decided" };
 }
 
 function armBootDecisionTimeout(): void {
-  if (bootDecisionTimer !== null) return;
-  bootDecisionTimer = setTimeout(() => {
-    bootDecisionTimer = null;
-
-    if (!bootFreshSession) return;
+  if (bootDecision.phase !== "pending") return;
+  const timer = setTimeout(() => {
+    if (bootDecision.phase === "decided") return;
+    bootDecision = { phase: "pending" };
 
     if (!hasTransport()) { armBootDecisionTimeout();
 
@@ -1278,6 +1272,7 @@ function armBootDecisionTimeout(): void {
 
     finishBootSession();
   }, BOOT_DECISION_TIMEOUT_MS);
+  bootDecision = { phase: "retry_scheduled", timer };
 }
 
 function requestNewConversation(): boolean {
@@ -1489,15 +1484,9 @@ if (isPopout) {
   chrome.windows.onRemoved.addListener(() => {
     void refreshActiveTab();
     void targetWindowId().then(windowId => {
-      if (windowId != null) port?.postMessage({ kind: "panel_window", windowId } satisfies PanelToBg);
+      if (windowId != null) channel.port?.postMessage({ kind: "panel_window", windowId } satisfies PanelToBg);
     }).catch(() => {  });
   });
-}
-
-function clipTitle(text: string, max = 16): string {
-  const t = text.trim();
-
-  return t.length > max ? `${t.slice(0, max - 1)}…` : t;
 }
 
 let activeTabInfo: { id: number; title: string; url: string } | null = null;
@@ -1660,7 +1649,7 @@ const errorCards = mountErrorCards({
           if (envelope?.kind === "client" && envelope.msg.type === "model_key_save" && envelope.msg.requestId === requestId) queuedSends.splice(i, 1);
         }
         const msg: ClientMessage = { type: "model_key_cancel", requestId, conversationId: target.conversationId ?? undefined };
-        try { if (port) port.postMessage({ kind: "client", msg }); else send(msg); } catch {  }
+        try { if (channel.port) channel.port.postMessage({ kind: "client", msg }); else send(msg); } catch {  }
       };
       keySaveCancels.set(requestId, cancel);
       const watch = setInterval(() => { if (selectedConversationId !== target.conversationId || !stillCurrent()) { cancel(); clearInterval(watch); } }, 100);
@@ -1677,7 +1666,11 @@ const errorCards = mountErrorCards({
   scrollToEnd: () => scrollToEnd(true),
 });
 
-let port: chrome.runtime.Port | null = null;
+type PanelChannel =
+  | { phase: "disconnected"; port: null }
+  | { phase: "connected"; port: chrome.runtime.Port }
+  | { phase: "awaiting_pong"; port: chrome.runtime.Port; sentAt: number };
+let channel: PanelChannel = { phase: "disconnected", port: null };
 
 let reconnectAttempt = 0;
 
@@ -1688,8 +1681,6 @@ const PORT_FRESH_MS = 1_000;
 const PORT_PONG_TIMEOUT_MS = 10_000;
 
 let lastPortMessage = 0;
-
-let pingSentAt: number | null = null;
 
 let portWatch: ReturnType<typeof setInterval> | null = null;
 
@@ -1873,12 +1864,12 @@ function sendInspect(chip: HTMLElement | null): void {
   const found = chip ? pageTargetOf(chip) : null;
 
   if (!found) {
-    port?.postMessage({ kind: "inspect_step" } satisfies PanelToBg);
+    channel.port?.postMessage({ kind: "inspect_step" } satisfies PanelToBg);
 
     return;
   }
 
-  port?.postMessage({
+  channel.port?.postMessage({
     kind: "inspect_step",
     target: found.target,
     tabId: found.tabId,
@@ -3152,7 +3143,7 @@ function paintPlanCard(): void {
       const owner = planCardAnswer(run);
 
       if (owner) void requestFillUndo(owner).finally(paintPlanCard);
-      else port?.postMessage({ kind: "fill_undo", conversationId: selectedConversationId } satisfies PanelToBg);
+      else channel.port?.postMessage({ kind: "fill_undo", conversationId: selectedConversationId } satisfies PanelToBg);
     },
   });
   adoptPlanResume();
@@ -3735,7 +3726,7 @@ function showHandoffCard(ask: string, choice = false): void {
   done.className = "btn-primary";
   done.textContent = choice ? "继续" : "做好了，交还";
   done.disabled = !panelLive(sessionRun.values(), teamView).userHasPage || teamView?.phase === "draining" || teamView?.phase === "restoring";
-  done.onclick = () => port?.postMessage({ kind: "control", action: "handback", conversationId: selectedConversationId } satisfies PanelToBg);
+  done.onclick = () => channel.port?.postMessage({ kind: "control", action: "handback", conversationId: selectedConversationId } satisfies PanelToBg);
   const hint = document.createElement("span");
   hint.className = "handoff-note";
   hint.textContent = "或点页面右边的「继续」";
@@ -4453,7 +4444,7 @@ function send(msg: ClientMessage): boolean {
 }
 
 function post(envelope: PanelToBg): boolean {
-  if (!port || !hasTransport()) return false;
+  if (!channel.port || !hasTransport()) return false;
 
   if (queuedSends.length || performance.now() - lastPortMessage > PORT_FRESH_MS) {
     queuedSends.push(envelope);
@@ -4463,7 +4454,7 @@ function post(envelope: PanelToBg): boolean {
   }
 
   try {
-    port.postMessage(envelope);
+    channel.port.postMessage(envelope);
 
     return true;
   } catch {
@@ -4917,7 +4908,7 @@ function fillUndoAnswer(): HTMLElement | null {
 }
 
 setFillUndoHost({
-  send: () => port?.postMessage({ kind: "fill_undo", conversationId: selectedConversationId } satisfies PanelToBg),
+  send: () => channel.port?.postMessage({ kind: "fill_undo", conversationId: selectedConversationId } satisfies PanelToBg),
   follow: () => scrollToEnd(),
 });
 
@@ -4934,8 +4925,7 @@ function handleBgMessage(envelope: BgToPanel): void {
   }
 
   if (envelope.kind === "pong") {
-    lastPortMessage = performance.now();
-    pingSentAt = null;
+    noteChannelMessage();
     reconnectAttempt = 0;
     flushQueuedSends();
 
@@ -4947,7 +4937,7 @@ function handleBgMessage(envelope: BgToPanel): void {
 
     for (const c of envelope.conversations) upsertConversation(c);
 
-    if (bootFreshSession) resolveBootSession(envelope.selectedConversationId, envelope.conversations.length > 0);
+    if (bootDecision.phase !== "decided") resolveBootSession(envelope.selectedConversationId, envelope.conversations.length > 0);
     else if (envelope.selectedConversationId !== selectedConversationId || !hasConversation()) {
       selectConversation(envelope.selectedConversationId, false);
     }
@@ -4970,7 +4960,7 @@ function handleBgMessage(envelope: BgToPanel): void {
   if (envelope.kind === "history") {
     if ((envelope.conversationId ?? "default") !== selectedConversationId) return;
 
-    if (bootFreshSession) {
+    if (bootDecision.phase !== "decided") {
       for (const entry of envelope.entries) {
         const item = entry.item;
 
@@ -5093,7 +5083,7 @@ function handleBgMessage(envelope: BgToPanel): void {
     queryTaskView();
     marginalia.refresh();
 
-    if (bootFreshSession && bootInheritedId !== null) resolveBootSession(bootInheritedId, conversations.size > 0);
+    if (bootDecision.phase !== "decided" && bootInheritedId !== null) resolveBootSession(bootInheritedId, conversations.size > 0);
   } else if (envelope.state === "connecting") {
     setStatus("retry", "连接中…");
   } else {
@@ -5278,6 +5268,11 @@ function applyHistory(entries: PanelHistoryEntry[], restoring = false): void {
   scrollToEnd(false);
 }
 
+function noteChannelMessage(): void {
+  lastPortMessage = performance.now();
+  if (channel.phase === "awaiting_pong") channel = { phase: "connected", port: channel.port };
+}
+
 function connect(): void {
   let p: chrome.runtime.Port;
 
@@ -5289,20 +5284,18 @@ function connect(): void {
     return;
   }
 
-  port = p;
+  channel = channel.phase === "awaiting_pong" ? { ...channel, port: p } : { phase: "connected", port: p };
   lastPortMessage = performance.now();
   watchPort();
   p.onMessage.addListener((msg: BgToPanel) => {
-    if (port !== p) return;
-    lastPortMessage = performance.now();
-    pingSentAt = null;
+    if (channel.port !== p) return;
+    noteChannelMessage();
     handleBgMessage(msg);
     flushQueuedSends();
   });
   p.onDisconnect.addListener(() => {
-    if (port !== p) return;
-    port = null;
-    pingSentAt = null;
+    if (channel.port !== p) return;
+    channel = { phase: "disconnected", port: null };
     setTransportConnected(false);
     voiceUI.disconnect();
     scheduleReconnect();
@@ -5317,7 +5310,7 @@ function connect(): void {
   }
   p.postMessage(sync satisfies PanelToBg);
   void targetWindowId().then(windowId => {
-    if (windowId != null && port === p) p.postMessage({ kind: "panel_window", windowId } satisfies PanelToBg);
+    if (windowId != null && channel.port === p) p.postMessage({ kind: "panel_window", windowId } satisfies PanelToBg);
   }).catch(() => {  });
 }
 
@@ -5326,7 +5319,7 @@ function rememberedConversation(): string | undefined {
 }
 
 function reportFocus(): void {
-  try { port?.postMessage({ kind: "focus" } satisfies PanelToBg); } catch {  }
+  try { channel.port?.postMessage({ kind: "focus" } satisfies PanelToBg); } catch {  }
 }
 
 window.addEventListener("focus", reportFocus);
@@ -5337,12 +5330,12 @@ function watchPort(): void {
 }
 
 function pingPort(): void {
-  if (!port || pingSentAt !== null) return;
+  if (channel.phase !== "connected") return;
   const sentAt = performance.now();
-  pingSentAt = sentAt;
+  channel = { phase: "awaiting_pong", port: channel.port, sentAt };
 
   try {
-    port.postMessage({ kind: "ping" } satisfies PanelToBg);
+    channel.port.postMessage({ kind: "ping" } satisfies PanelToBg);
   } catch {
     replaceDeadPort();
 
@@ -5350,25 +5343,24 @@ function pingPort(): void {
   }
 
   setTimeout(() => {
-    if (pingSentAt === sentAt) replaceDeadPort();
+    if (channel.phase === "awaiting_pong" && channel.sentAt === sentAt) replaceDeadPort();
   }, PORT_PONG_TIMEOUT_MS);
 }
 
 function flushQueuedSends(): void {
-  if (!port || !hasTransport()) return;
+  if (!channel.port || !hasTransport()) return;
 
   for (const queued of queuedSends.splice(0)) {
-    port.postMessage(queued);
+    channel.port.postMessage(queued);
 
-    if (unconfirmedSend?.postedOn === "queued" && queued.kind === "client" && queued.msg.type === "task_action" && queued.msg.request.text === unconfirmedSend.text) unconfirmedSend.postedOn = port;
+    if (unconfirmedSend?.postedOn === "queued" && queued.kind === "client" && queued.msg.type === "task_action" && queued.msg.request.text === unconfirmedSend.text) unconfirmedSend.postedOn = channel.port;
   }
 }
 
 function replaceDeadPort(): void {
-  console.info("[voice] panel_port_replaced", JSON.stringify({ lastMessageAgeMs: performance.now() - lastPortMessage, pingAgeMs: pingSentAt === null ? null : performance.now() - pingSentAt }));
-  const dead = port;
-  port = null;
-  pingSentAt = null;
+  console.info("[voice] panel_port_replaced", JSON.stringify({ lastMessageAgeMs: performance.now() - lastPortMessage, pingAgeMs: channel.phase === "awaiting_pong" ? performance.now() - channel.sentAt : null }));
+  const dead = channel.port;
+  channel = { phase: "disconnected", port: null };
   setTransportConnected(false);
   voiceUI.disconnect();
 
@@ -5508,14 +5500,6 @@ const taskBar = new TaskBar({
 
 window.addEventListener("pagehide", () => taskBar.dispose());
 
-function hostOf(url: string): string {
-  try {
-    return new URL(url).host || url;
-  } catch {
-    return url;
-  }
-}
-
 function removeDraftMaterials(items: TrayRemoval[]): () => void {
   const beforeAsk = pendingAsk;
   const beforeMentions = tabMentions.items();
@@ -5594,7 +5578,7 @@ function confirmSentText(text: string): void {
 function restoreLostSend(): void {
   const lost = unconfirmedSend;
 
-  if (!lost || lost.postedOn === "queued" || lost.postedOn === port || lost.conversationId !== selectedConversationId) return;
+  if (!lost || lost.postedOn === "queued" || lost.postedOn === channel.port || lost.conversationId !== selectedConversationId) return;
   unconfirmedSend = null;
   materialsTray?.forgetRequest(lost.conversationId, lost.requestId);
 
@@ -5703,7 +5687,7 @@ function sendInput(quick?: string, quickPage?: PageContext): boolean {
   if (!panelActivity.running && !held) { currentCitationSource = citationPage ? captureCitationContext(citationPage) : null; citationRequestPending = true; }
 
   const queued = queuedSends.some((e) => e.kind === "client" && e.msg.type === "task_action" && e.msg.request.requestId === request.requestId);
-  unconfirmedSend = { requestId: request.requestId, text, ask: quick ? null : pendingAsk, attachments: pendingAtts, conversationId: conversation, postedOn: queued ? "queued" : port ?? "queued" };
+  unconfirmedSend = { requestId: request.requestId, text, ask: quick ? null : pendingAsk, attachments: pendingAtts, conversationId: conversation, postedOn: queued ? "queued" : channel.port ?? "queued" };
 
   materialsTray?.noteRequestSent({ ...request, context: context ?? (activeTabInfo ? {
     tabId: activeTabInfo.id, title: activeTabInfo.title, url: activeTabInfo.url,
@@ -5798,11 +5782,11 @@ document.addEventListener("keydown", (e) => {
 
 function requestTakeover(): void {
   taskBar.noteControlRequested("takeover");
-  port?.postMessage({ kind: "control", action: "takeover", conversationId: selectedConversationId } satisfies PanelToBg);
+  channel.port?.postMessage({ kind: "control", action: "takeover", conversationId: selectedConversationId } satisfies PanelToBg);
 }
 
 takeoverBtn.onclick = () => {
-  if (panelActivity.userHasPage) port?.postMessage({ kind: "control", action: "handback", conversationId: selectedConversationId } satisfies PanelToBg);
+  if (panelActivity.userHasPage) channel.port?.postMessage({ kind: "control", action: "handback", conversationId: selectedConversationId } satisfies PanelToBg);
   else requestTakeover();
 };
 

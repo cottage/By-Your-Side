@@ -143,32 +143,30 @@ const streamAntigravity: StreamFunction<"antigravity-acp"> = (model, context, op
   const tools = getCurrentTools(context.messages);
   const allowed = new Set(tools.map(tool => tool.name));
   const text: TextContent = { type: "text", text: "" };
-  let rendered = false;
-  let buffered = "";
+  let output: { phase: "buffering"; prefix: string } | { phase: "displaying" } = { phase: "buffering", prefix: "" };
   const reportProgress = () => {
     void Promise.resolve(options?.onProviderStreamEvent?.(MODEL_STREAM_PROGRESS, model)).catch(() => {});
   };
   const display = (delta: string) => {
     if (!delta) return;
-    if (!rendered) {
+    if (output.phase === "buffering") {
       stream.push({ type: "start", partial: reply });
       reply.content.push(text);
       stream.push({ type: "text_start", contentIndex: 0, partial: reply });
-      rendered = true;
+      output = { phase: "displaying" };
     }
     text.text += delta;
     stream.push({ type: "text_delta", contentIndex: 0, delta, partial: reply });
   };
   const acceptDelta = (delta: string) => {
-    if (rendered || !allowed.size) return display(delta);
-    buffered += delta;
-    const candidate = buffered.trimStart();
+    if (output.phase === "displaying" || !allowed.size) return display(delta);
+    output.prefix += delta;
+    const candidate = output.prefix.trimStart();
     if (TOOL_PREFIX.startsWith(candidate) || candidate.startsWith(TOOL_PREFIX)) {
       if (delta.trim()) reportProgress();
       return;
     }
-    display(buffered);
-    buffered = "";
+    display(output.prefix);
   };
 
   async function run() {
@@ -180,6 +178,7 @@ const streamAntigravity: StreamFunction<"antigravity-acp"> = (model, context, op
     });
     if (done.stopReason !== "end_turn" && done.stopReason !== "max_tokens") throw new Error("Antigravity 未完成回复。");
     reply.usage = readUsage(done.usage);
+    const buffered = output.phase === "buffering" ? output.prefix : "";
     const candidate = buffered.trimStart();
     if (allowed.size && candidate.startsWith(TOOL_PREFIX)) {
       const calls = readToolCalls(candidate.slice(TOOL_PREFIX.length), allowed);

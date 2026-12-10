@@ -263,6 +263,13 @@ npm run sim
 # 运行 Quint 形式化状态模型验证（verify | simulate | negative | witness）
 npm run formal -- verify
 
+# 用 Lean 4 证明共享代码的导入边界，并验证越界导入会被拒绝。
+npm run formal -- shared
+npm run formal -- shared --negative
+
+# 用 TLC 检查设置草稿，验证旧保存结果覆盖新编辑时会出现反例。可用 TLA2TOOLS_JAR 指定工具包。
+npm run formal -- draft
+
 # 查看本机负载、模型登录状态、测试站点与工作树状态
 npm run lab -- env
 

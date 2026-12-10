@@ -139,7 +139,10 @@ export class VoiceClient {
   private recoveryAttempts = 0;
   private recoveryStartTime = 0;
   private recoveryTimer: ReturnType<typeof setTimeout> | null = null;
-  private hold: { timer: ReturnType<typeof setTimeout>; pending: VoiceCommand[] | null } | null = null;
+  private hold: (
+    | { phase: 'queueing'; pending: VoiceCommand[] }
+    | { phase: 'awaiting_ready' }
+  ) & { timer: ReturnType<typeof setTimeout> } | null = null;
 
   constructor(private readonly send: (msg: VoiceClientMessage & {conversationId: string}) => boolean,
     private readonly change: (phase: VoicePhase, detail?: string) => void,
@@ -179,22 +182,18 @@ export class VoiceClient {
     this.command(command);
   }
   private setPhase(phase: VoicePhase, detail?: string): void { this.phase = phase; this.change(phase, detail); }
+  private queueHeldCommand(command: VoiceCommand): boolean {
+    if (this.hold?.phase !== "queueing") return false;
+    this.hold.pending.push(command);
+    return true;
+  }
+
   private command(command: VoiceCommand): boolean {
     if (!this.id) return false;
-
-    if (this.hold?.pending) {
-      this.hold.pending.push(command);
-
-      return true;
-    }
-
+    if (this.queueHeldCommand(command)) return true;
     if (this.send({type:'voice',voiceId:this.id,conversationId:this.conversationId,command})) return true;
     this.onTransportDisconnected();
-
-    if (!this.hold?.pending) return false;
-    this.hold.pending.push(command);
-
-    return true;
+    return this.queueHeldCommand(command);
   }
   private clearHold(): void {
     if (this.hold) clearTimeout(this.hold.timer);
@@ -932,14 +931,14 @@ if(!this.speaking)this.setPhase('listening');}},this.analyser);
     if (!this.active) return;
 
     if (this.hold) {
-      this.hold.pending ??= [];
+      if (this.hold.phase === 'awaiting_ready') this.hold = { phase: 'queueing', timer: this.hold.timer, pending: [] };
 
       return;
     }
 
     if (this.id && !this.recovering && this.live?.dc.readyState === 'open') {
       this.diagnostic?.('voice_host_held', { turn: this.turn, at: performance.now() });
-      this.hold = { pending: [], timer: setTimeout(() => this.scheduleRecovery('后台没有响应，正在重新连接语音…'), HOST_REATTACH_MS) };
+      this.hold = { phase: 'queueing', pending: [], timer: setTimeout(() => this.scheduleRecovery('后台没有响应，正在重新连接语音…'), HOST_REATTACH_MS) };
 
       return;
     }
@@ -948,12 +947,12 @@ if(!this.speaking)this.setPhase('listening');}},this.analyser);
   }
 
   onTransportReady(): void {
-    const queued = this.hold?.pending;
+    const hold = this.hold;
 
-    if (this.hold && queued && this.id) {
-      this.hold.pending = null;
+    if (hold?.phase === 'queueing' && this.id) {
+      this.hold = { phase: 'awaiting_ready', timer: hold.timer };
 
-      for (const command of [this.startCommand(), ...queued]) this.command(command);
+      for (const command of [this.startCommand(), ...hold.pending]) this.command(command);
 
       return;
     }
@@ -996,14 +995,14 @@ if(!this.speaking)this.setPhase('listening');}},this.analyser);
     if(message.voiceId!==this.id||message.conversationId!==this.conversationId)return;
     const e=message.event;
 
-    if(this.hold&&!this.hold.pending&&e.kind==='state'&&e.state==='ready'){
+    if(this.hold?.phase==='awaiting_ready'&&e.kind==='state'&&e.state==='ready'){
       this.clearHold();
       this.diagnostic?.('voice_host_reattached', { turn: this.turn, at: performance.now() });
 
       return;
     }
 
-    if(this.hold&&!this.hold.pending&&e.kind==='gpt_live_auth'){
+    if(this.hold?.phase==='awaiting_ready'&&e.kind==='gpt_live_auth'){
       this.scheduleRecovery('后台重启了，正在重新连接语音…');
 
       return;

@@ -26,7 +26,9 @@ function classifyBlock(raw: string): StreamBlockKind {
   return "markdown";
 }
 
-function isFenceOpenLine(line: string): { char: string; len: number } | null {
+type Fence = { char: string; len: number };
+
+function isFenceOpenLine(line: string): Fence | null {
   const match = /^ {0,3}(`{3,}|~{3,})/.exec(line);
 
   if (!match) return null;
@@ -37,7 +39,7 @@ function isFenceOpenLine(line: string): { char: string; len: number } | null {
   return { char: token[0]!, len: token.length };
 }
 
-function isFenceCloseLine(line: string, fence: { char: string; len: number }): boolean {
+function isFenceCloseLine(line: string, fence: Fence): boolean {
   const match = /^ {0,3}(`{3,}|~{3,})[ \t]*\r?$/.exec(line);
 
   return Boolean(match && match[1]![0] === fence.char && match[1]!.length >= fence.len);
@@ -131,11 +133,10 @@ export class IncrementalBlockFreezer {
     const out: Array<{ start: number; end: number }> = [];
     let blockStart = from;
     let i = from;
-    let fence: { char: string; len: number } | null = null;
-    let inMath = false;
+    let mode: "markdown" | "math" | Fence = "markdown";
 
     while (i < source.length) {
-      if (!fence && !inMath) {
+      if (mode === "markdown") {
         const tagMatch = /^<(card|app|ui)(?=[\s>])|^<diagram>/.exec(source.slice(i));
 
         if (tagMatch) {
@@ -156,13 +157,13 @@ export class IncrementalBlockFreezer {
       const line = source.slice(i, nl);
       const nextPos = nl + 1;
 
-      if (fence) {
-        if (isFenceCloseLine(line, fence)) { fence = null; out.push({ start: blockStart, end: nextPos }); blockStart = nextPos; }
+      if (typeof mode === "object") {
+        if (isFenceCloseLine(line, mode)) { mode = "markdown"; out.push({ start: blockStart, end: nextPos }); blockStart = nextPos; }
         i = nextPos;
         continue;
       }
-      if (inMath) {
-        if ((line.match(/\$\$/g) ?? []).length % 2 === 1) { inMath = false; out.push({ start: blockStart, end: nextPos }); blockStart = nextPos; }
+      if (mode === "math") {
+        if ((line.match(/\$\$/g) ?? []).length % 2 === 1) { mode = "markdown"; out.push({ start: blockStart, end: nextPos }); blockStart = nextPos; }
         i = nextPos;
         continue;
       }
@@ -171,13 +172,13 @@ export class IncrementalBlockFreezer {
 
       if (opened) {
         if (i > blockStart && source.slice(blockStart, i).trim()) { out.push({ start: blockStart, end: i }); blockStart = i; }
-        fence = opened;
+        mode = opened;
         i = nextPos;
         continue;
       }
       if ((line.match(/\$\$/g) ?? []).length % 2 === 1) {
         if (i > blockStart && source.slice(blockStart, i).trim()) { out.push({ start: blockStart, end: i }); blockStart = i; }
-        inMath = true;
+        mode = "math";
         i = nextPos;
         continue;
       }

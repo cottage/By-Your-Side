@@ -57,7 +57,7 @@ const ACTION_NAMES: Record<string, string> = {
   await_message: "等待结果",
 };
 
-function clip(text: string, max = 16): string {
+export function clip(text: string, max = 16): string {
   const t = text.trim();
 
   return t.length > max ? `${t.slice(0, max - 1)}…` : t;

@@ -265,6 +265,13 @@ npm run sim
 # Run Quint formal verification of cancellation & tab-takeover invariants (verify | simulate | negative | witness)
 npm run formal -- verify
 
+# Prove the shared import boundary with Lean 4, including the negative control.
+npm run formal -- shared
+npm run formal -- shared --negative
+
+# Check settings drafts and the stale-reply counterexample with TLC (set TLA2TOOLS_JAR to the tools jar).
+npm run formal -- draft
+
 # Inspect local test environment, model auth status, test sites, and worktrees
 npm run lab -- env
 

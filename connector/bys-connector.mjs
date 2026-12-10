@@ -161,8 +161,7 @@ function runAntigravityHost() {
   const pending = new Map();
   let child;
   let cwd;
-  let alive = true;
-  let started = false;
+  let phase = "waiting";
   let nextId = 0;
   let outputSize = 0;
   let diagnostics = "";
@@ -171,8 +170,8 @@ function runAntigravityHost() {
   let authUrl;
 
   const close = () => {
-    if (!alive) return;
-    alive = false;
+    if (phase === "closed") return;
+    phase = "closed";
     clearTimeout(timer);
     process.stdin.pause();
     const cleanWorkspace = () => {
@@ -186,7 +185,7 @@ function runAntigravityHost() {
     child.once("close", () => { clearTimeout(deadline); cleanWorkspace(); });
   };
   const fail = message => {
-    if (!alive) return;
+    if (phase === "closed") return;
     send({ type: "error", message });
     close();
   };
@@ -251,12 +250,12 @@ function runAntigravityHost() {
       source.setEncoding("utf8");
       let remaining = "";
       source.on("data", chunk => {
-        if (!alive) return;
+        if (phase === "closed") return;
         const lines = (remaining + chunk).split("\n");
         remaining = lines.pop();
         if (remaining.length > 2_000_000) return fail("Antigravity CLI 返回了过长的消息。");
         for (const line of lines) {
-          if (!alive) break;
+          if (phase === "closed") break;
           if (signingIn) signInLink(line);
           if (source === child.stderr) { diagnostics = (diagnostics + line).slice(-2048); continue; }
           try { onRpc(JSON.parse(line)); } catch {}
@@ -296,8 +295,8 @@ function runAntigravityHost() {
   }
 
   frameReader(process.stdin, request => {
-    if (started || !alive) return;
-    started = true;
+    if (phase !== "waiting") return;
+    phase = "running";
     if (request?.type !== "catalog" && (request?.type !== "prompt" || typeof request.model !== "string" ||
         !Array.isArray(request.prompt) || !request.prompt.every(item =>
           item?.type === "text" && typeof item.text === "string" ||

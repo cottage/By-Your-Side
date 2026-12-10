@@ -4,11 +4,10 @@ import { createGuideCanvas, GUIDE_CANVAS_STYLES, type GuideCanvas } from "./guid
 const GUIDE_HOST_ATTR = "data-sideagent-interactive-guide";
 
 export class InteractiveGuideSession {
-  private host: HTMLDivElement | null = null;
-  private shadow: ShadowRoot | null = null;
-  private markEl: HTMLDivElement | null = null;
-  private labelEl: HTMLDivElement | null = null;
-  private canvas: GuideCanvas | null = null;
+  private mount: {
+    host: HTMLDivElement;
+    overlay: { canvas: GuideCanvas; markEl: HTMLDivElement; labelEl: HTMLDivElement } | null;
+  } | null = null;
   private steps: GuideStepSpec[] = [];
   private index = 0;
   private cleanupCurrent: (() => void) | null = null;
@@ -32,11 +31,8 @@ export class InteractiveGuideSession {
     document.documentElement.append(host);
 
     const reducedMotion = window.matchMedia("(prefers-reduced-motion: reduce)");
-    this.host = host;
-    this.shadow = shadow;
-    this.markEl = markEl;
-    this.labelEl = labelEl;
-    this.canvas = createGuideCanvas(shadow, reducedMotion);
+    this.mount = { host, overlay: null };
+    this.mount.overlay = { canvas: createGuideCanvas(shadow, reducedMotion), markEl, labelEl };
     this.steps = steps;
     this.index = 0;
     window.addEventListener("keydown", this.handleKeydown, true);
@@ -47,13 +43,9 @@ export class InteractiveGuideSession {
     this.cleanupCurrent?.();
     this.cleanupCurrent = null;
     window.removeEventListener("keydown", this.handleKeydown, true);
-    this.canvas?.destroy();
-    this.canvas = null;
-    this.shadow = null;
-    this.markEl = null;
-    this.labelEl = null;
-    this.host?.remove();
-    this.host = null;
+    this.mount?.overlay?.canvas.destroy();
+    this.mount?.host.remove();
+    this.mount = null;
     this.steps = [];
     this.index = 0;
   }
@@ -71,7 +63,8 @@ export class InteractiveGuideSession {
     this.cleanupCurrent = null;
 
     const step = this.steps[this.index];
-    if (!step || !this.canvas || !this.markEl || !this.labelEl || !this.shadow) {
+    const overlay = this.mount?.overlay;
+    if (!step || !overlay) {
       this.stop();
       return false;
     }
@@ -84,11 +77,11 @@ export class InteractiveGuideSession {
 
     target.scrollIntoView({ block: "center", behavior: "instant" });
     const rect = target.getBoundingClientRect();
-    this.labelEl.textContent = `${this.index + 1}/${this.steps.length} · ${step.instruction}`;
-    this.canvas.showSpotlight({ x: rect.left, y: rect.top, width: rect.width, height: rect.height });
-    this.canvas.renderGuideOverlay({
-      markEl: this.markEl,
-      labelEl: this.labelEl,
+    overlay.labelEl.textContent = `${this.index + 1}/${this.steps.length} · ${step.instruction}`;
+    overlay.canvas.showSpotlight({ x: rect.left, y: rect.top, width: rect.width, height: rect.height });
+    overlay.canvas.renderGuideOverlay({
+      markEl: overlay.markEl,
+      labelEl: overlay.labelEl,
       targetFrame: { x: rect.left, y: rect.top, w: rect.width, h: rect.height },
       targetEl: target,
       seed: this.index + 1,

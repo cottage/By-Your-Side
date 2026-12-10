@@ -9,8 +9,7 @@ const QUIET_OPACITY = 0.08;
 export function installChromeQuiet(options: { input: HTMLTextAreaElement; messages: HTMLElement; faded: () => HTMLElement[]; hoverZone: string; menuOpen: () => boolean }): void {
   const reducedMotion = matchMedia('(prefers-reduced-motion: reduce)');
   let quiet = false;
-  let burstStart = 0;
-  let lastInput = 0;
+  let burst: { startedAt: number; lastInputAt: number } | null = null;
   const animations = new Map<HTMLElement, Animation>();
 
   const apply = (next: boolean) => {
@@ -29,15 +28,15 @@ export function installChromeQuiet(options: { input: HTMLTextAreaElement; messag
   const mayQuiet = () => !options.menuOpen() && !document.querySelector(options.hoverZone)
     && (document.activeElement === options.input || document.activeElement === document.body || options.messages.contains(document.activeElement));
 
-  const settle = () => { burstStart = 0; apply(false); };
+  const settle = () => { burst = null; apply(false); };
 
   options.input.addEventListener('input', () => {
     const now = performance.now();
 
-    if (!burstStart || now - lastInput > TYPING_GAP_MS) burstStart = now;
-    lastInput = now;
+    if (!burst?.startedAt || now - burst.lastInputAt > TYPING_GAP_MS) burst = { startedAt: now, lastInputAt: now };
+    else burst.lastInputAt = now;
 
-    if (now - burstStart >= QUIET_AFTER_TYPING_MS && mayQuiet()) apply(true);
+    if (now - burst.startedAt >= QUIET_AFTER_TYPING_MS && mayQuiet()) apply(true);
   });
   options.messages.addEventListener('wheel', () => { if (mayQuiet()) apply(true); }, { passive: true });
   document.addEventListener('pointermove', event => { if (event.movementX || event.movementY || event.pointerType !== 'mouse') settle(); });

@@ -1,6 +1,6 @@
 import type { TaskView } from "../../../shared/task-view.js";
 import { displayNameFor } from "../../../shared/cast.js";
-import { formatDuration } from "./steps.js";
+import { clip, formatDuration } from "./steps.js";
 
 export function stateHeadline(state: TaskView["state"], resumable?: boolean): string {
   switch (state) {
@@ -14,13 +14,7 @@ export function stateHeadline(state: TaskView["state"], resumable?: boolean): st
   }
 }
 
-function clip(text: string, max: number): string {
-  const t = text.trim();
-
-  return t.length > max ? `${t.slice(0, Math.max(0, max - 1))}…` : t;
-}
-
-function hostOf(url: string): string {
+export function hostOf(url: string): string {
   try {
     return new URL(url).host || url;
   } catch {

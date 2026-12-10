@@ -17,12 +17,14 @@ export class ProgramBudget {
   creditWait(ms: number): void { this.waited = Math.min(this.waitBudgetMs, this.waited + Math.max(0, ms)); }
 }
 
+type TimerState =
+  | { phase: "running"; startedAt: number; timer: ReturnType<typeof setTimeout> }
+  | { phase: "paused" | "disarmed" | "expired" };
+
 export class PausableAbort {
   private readonly controller = new AbortController();
   private remaining: number;
-  private startedAt: number | null = null;
-  private paused = false;
-  private timer: ReturnType<typeof setTimeout> | null = null;
+  private state: TimerState = { phase: "disarmed" };
 
   constructor(activeMs: number, private readonly reason: Error, private readonly now: () => number = Date.now) {
     this.remaining = Math.max(0, activeMs);
@@ -31,39 +33,35 @@ export class PausableAbort {
 
   get signal(): AbortSignal { return this.controller.signal; }
 
-  private arm(): void {
-    if (this.controller.signal.aborted || this.paused) return;
-    if (this.remaining <= 0) {
-      this.controller.abort(this.reason);
+  private expire(): void {
+    this.state = { phase: "expired" };
+    this.remaining = 0;
+    this.controller.abort(this.reason);
+  }
 
-      return;
-    }
-    this.startedAt = this.now();
-    this.timer = setTimeout(() => {
-      this.timer = null;
-      this.startedAt = null;
-      this.remaining = 0;
-      this.controller.abort(this.reason);
-    }, this.remaining);
-    this.timer.unref?.();
+  private arm(): void {
+    if (this.remaining <= 0) return this.expire();
+    const startedAt = this.now();
+    const timer = setTimeout(() => this.expire(), this.remaining);
+    this.state = { phase: "running", startedAt, timer };
+    timer.unref?.();
   }
 
   setWaiting(waiting: boolean): void {
-    if (this.controller.signal.aborted || this.paused === waiting) return;
-    if (waiting) {
-      if (this.startedAt !== null) this.remaining = Math.max(0, this.remaining - Math.max(0, this.now() - this.startedAt));
-      this.startedAt = null;
-      if (this.timer !== null) { clearTimeout(this.timer); this.timer = null; }
-      this.paused = true;
-
-      return;
+    const state = this.state;
+    if (state.phase === "expired" || waiting === (state.phase === "paused")) return;
+    if (!waiting) return this.arm();
+    if (state.phase === "running") {
+      this.remaining = Math.max(0, this.remaining - Math.max(0, this.now() - state.startedAt));
+      clearTimeout(state.timer);
     }
-    this.paused = false;
-    this.arm();
+    this.state = { phase: "paused" };
   }
 
   dispose(): void {
-    if (this.timer !== null) { clearTimeout(this.timer); this.timer = null; }
-    this.startedAt = null;
+    if (this.state.phase === "running") {
+      clearTimeout(this.state.timer);
+      this.state = { phase: "disarmed" };
+    }
   }
 }

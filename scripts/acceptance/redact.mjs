@@ -51,31 +51,3 @@ export function redactEvidence(value, key = "") {
 
   return String(value);
 }
-
-export function assertNoSecrets(value, path = "$") {
-  if (value == null) return;
-
-  if (typeof value === "string") {
-    for (const re of VALUE_DENY) {
-      if (re.test(value)) throw new Error(`evidence leaked secret at ${path}`);
-    }
-
-    return;
-  }
-
-  if (Array.isArray(value)) {
-    value.forEach((item, i) => assertNoSecrets(item, `${path}[${i}]`));
-
-    return;
-  }
-
-  if (typeof value === "object") {
-    for (const [k, v] of Object.entries(value)) {
-      if (KEY_DENY.test(k) && v !== "[redacted]") {
-        throw new Error(`evidence leaked ${k} at ${path}.${k}`);
-      }
-
-      assertNoSecrets(v, `${path}.${k}`);
-    }
-  }
-}

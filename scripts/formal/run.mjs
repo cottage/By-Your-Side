@@ -1,5 +1,6 @@
 import { spawnSync } from 'node:child_process';
-import { mkdirSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, writeFileSync } from 'node:fs';
+import { homedir } from 'node:os';
 import { fileURLToPath } from 'node:url';
 import path from 'node:path';
 
@@ -11,9 +12,45 @@ const modes = {
   negative: ['run', '--step=unsafeStep', '--max-samples=10000', '--max-steps=20', '--seed=20261117'],
   witness: ['run', '--witnesses', 'progressed', 'successorProgressed', '--max-samples=1000', '--max-steps=20', '--seed=20261117'],
 };
-if (!(mode in modes)) throw new Error('模式：verify / simulate / negative / witness');
 const output = path.join(root, 'out/formal');
 mkdirSync(output, { recursive: true });
+const formal = path.join(root, 'scripts/formal');
+
+if (mode === 'shared') {
+  const options = process.argv.slice(3);
+  const negative = options.includes('--negative');
+  const result = spawnSync(process.execPath, [path.join(formal, 'check-shared.mjs'), ...options], {
+    cwd: root, stdio: negative ? 'pipe' : 'inherit', encoding: 'utf8', maxBuffer: 8 * 1024 * 1024,
+  });
+  if (result.error) throw result.error;
+  if (!negative) process.exit(result.status ?? 1);
+  const log = result.stdout + result.stderr;
+  process.stdout.write(log);
+  const rejected = result.status === 1 && log.includes('Negative control:') &&
+    /native_decide` evaluated that the proposition\s+checkSource source = true\s+is false/.test(log);
+  if (rejected) console.log('Lean rejected the injected shared-to-host dependency.');
+  process.exit(rejected ? 0 : 1);
+}
+if (mode === 'draft') {
+  const jar = path.resolve(process.env.TLA2TOOLS_JAR ?? path.join(homedir(), '.local/share/tla2tools/tla2tools.jar'));
+  const dir = mkdtempSync(path.join(output, 'draft-'));
+  for (const name of ['SettingsDraft', 'SettingsDraft-negative']) {
+    const result = spawnSync('java', ['-cp', jar, 'tlc2.TLC', '-workers', '1',
+      '-metadir', path.join(dir, name), '-config', path.join(formal, name + '.cfg'),
+      path.join(formal, 'SettingsDraft.tla')], { cwd: dir, encoding: 'utf8', timeout: 180000 });
+    if (result.error) throw result.error;
+    const log = result.stdout + result.stderr;
+    writeFileSync(path.join(dir, name + '.log'), log);
+    process.stdout.write(log);
+    const ok = name === 'SettingsDraft' ? result.status === 0 && log.includes('No error has been found.') &&
+      /[1-9]\d* distinct states found, 0 states left on queue/.test(log) :
+      result.status > 0 && log.includes('Action property PreserveNewerEditor is violated.') && /State \d+: <Succeed /.test(log);
+    if (!ok) process.exit(1);
+  }
+  console.log(`TLC verified the draft model and rejected a stale save reply. Logs: ${dir}`);
+  process.exit(0);
+}
+if (!(mode in modes)) throw new Error('模式：verify / simulate / negative / witness / shared / draft');
 const [command, ...options] = modes[mode];
 const result = spawnSync('npm', ['exec', '--yes', '--package=@informalsystems/quint@0.33.1', '--', 'quint', command, path.join(root, 'scripts/formal/page-control.qnt'), '--main=page_control', '--invariants', 'authorizedDispatch', 'cancelledCannotDispatch', ...options], { cwd: output, encoding: 'utf8', timeout: 180000, maxBuffer: 8 * 1024 * 1024 });
 const log = `${result.stdout ?? ''}${result.stderr ?? ''}${result.error ? String(result.error) : ''}`;

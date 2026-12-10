@@ -251,8 +251,7 @@ function unwrapAllSafeFades(root: HTMLElement): void {
 class Reveal {
   private target = "";
   private shown = 0;
-  private final = false;
-  private finalAt = 0;
+  private finalAt: number | null = null;
   private after: (() => void) | null = null;
   private rafId: number | null = null;
   private settleTimer: number | null = null;
@@ -291,10 +290,7 @@ class Reveal {
     this.lastPushAt = now;
     this.lastPushLen = text.length;
     this.target = text;
-    if (final && !this.final) {
-      this.final = true;
-      this.finalAt = now;
-    }
+    if (final && this.finalAt === null) this.finalAt = now;
     if (after) this.after = after;
 
     if (this.settleTimer !== null) {
@@ -343,7 +339,7 @@ class Reveal {
     this.lastFrameAt = now;
     const budgetWait = this.lastCostMs > 0 ? Math.min(100, this.lastCostMs / REBUILD_LOAD) : 0;
 
-    if (budgetWait > 16 && now - this.lastCommitAt < budgetWait && !(this.final && now - this.finalAt >= MAX_CATCH_UP)) {
+    if (budgetWait > 16 && now - this.lastCommitAt < budgetWait && !(this.finalAt !== null && now - this.finalAt >= MAX_CATCH_UP)) {
       this.rafId = window.requestAnimationFrame(this.tick);
 
       return;
@@ -353,7 +349,7 @@ class Reveal {
 
     if (jumped > this.shown) {
       this.shown = jumped;
-      const done = this.final && this.shown >= this.target.length;
+      const done = this.finalAt !== null && this.shown >= this.target.length;
 
       this.runCommit(done);
       if (done) { this.scheduleFinish(); return; }
@@ -374,26 +370,26 @@ class Reveal {
 
         if (advanced > this.shown) {
           this.shown = advanced;
-          const done = this.final && this.shown >= this.target.length;
+          const done = this.finalAt !== null && this.shown >= this.target.length;
 
           this.runCommit(done);
           if (done) { this.scheduleFinish(); return; }
         }
       }
-    } else if (this.final) {
+    } else if (this.finalAt !== null) {
       this.runCommit(true);
       this.scheduleFinish();
 
       return;
     }
 
-    if (this.shown < this.target.length || !this.final) {
+    if (this.shown < this.target.length || this.finalAt === null) {
       this.rafId = window.requestAnimationFrame(this.tick);
     }
   };
 
   private computeStepChars(backlog: number, dtMs: number, now: number): number {
-    if (this.final) {
+    if (this.finalAt !== null) {
       const remaining = Math.max(16, MAX_CATCH_UP - (now - this.finalAt));
 
       if (remaining <= 24) return backlog;
@@ -443,7 +439,7 @@ class Reveal {
   }
 
   private finishIfDone(): void {
-    if (!this.final || this.shown < this.target.length) return;
+    if (this.finalAt === null || this.shown < this.target.length) return;
     dropPlaceholders(this.el);
     if (!this.after) return;
     const after = this.after;

@@ -1422,7 +1422,6 @@ if(required.includes(key))candidates.set(key,attachment);
   async executeRealtimeBrowserTool(name: string, args: Record<string, unknown>, signal: AbortSignal, identity?: {inputId?: string; runId?: string | null; pageTranslationControl?: true}): Promise<unknown> {
     let toolCallId: string | undefined;
     let readback: RealtimeFillReadback | undefined;
-    let readbackAttempted=false;
     const executionFact = () => toolCallId ? this.rpc?.getExecutionFact(toolCallId) ?? 'unknown' : 'not_executed';
 
     const feedbackFor = (fact: 'executed' | 'not_executed' | 'unknown', data: unknown, failed: boolean): ExecutionFeedback | null => {
@@ -1448,8 +1447,7 @@ if(required.includes(key))candidates.set(key,attachment);
       this.callbacks.setStatus('running');
 
       const recover = async () => {
-        if(readbackAttempted||name!=='fill'||executionFact()!=='unknown'||!toolCallId)return;
-        readbackAttempted=true;
+        if (name !== 'fill' || executionFact() !== 'unknown' || !toolCallId) return;
 
         try {
           readback=identity?.inputId&&identity.runId===runId&&runId

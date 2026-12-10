@@ -269,17 +269,18 @@ export class DurableAgentLoop implements AgentLoop {
     void (async () => {
       let view = first;
       for (let overflows = 0; ; overflows += 1) {
-        const held: AssistantMessageEvent[] = [];
-        let waiting = true;
+        let bufferedStarts: AssistantMessageEvent[] | null = [];
         let retry: Message[] | null = null;
         for await (const event of send(view)) {
-          if (waiting && event.type === "start") { held.push(event); continue; }
-          if (waiting && event.type === "error" && overflows < MAX_OVERFLOW_RETRIES && isContextOverflow(event.error, model.contextWindow ?? 0)) {
+          if (bufferedStarts && event.type === "start") { bufferedStarts.push(event); continue; }
+          if (bufferedStarts && event.type === "error" && overflows < MAX_OVERFLOW_RETRIES && isContextOverflow(event.error, model.contextWindow ?? 0)) {
             retry = this.contextFit.afterOverflow(messages, model, floor, record);
             if (retry) break;
           }
-          waiting = false;
-          for (const start of held.splice(0)) out.push(start);
+          if (bufferedStarts) {
+            for (const start of bufferedStarts) out.push(start);
+            bufferedStarts = null;
+          }
           out.push(event);
         }
         if (retry) {
@@ -288,7 +289,7 @@ export class DurableAgentLoop implements AgentLoop {
           view = retry;
           continue;
         }
-        for (const start of held) out.push(start);
+        if (bufferedStarts) for (const start of bufferedStarts) out.push(start);
         out.end();
         return;
       }

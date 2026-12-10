@@ -1,6 +1,7 @@
 import {
   LEAD_SESSION_ID,
   isLeadSession,
+  normalizeSessionId as sessionKey,
   isTeamView,
   type AgentRunState,
   type PageContext,
@@ -234,10 +235,6 @@ export function handbackContinueText(context: PageContext, snapshot: string,orig
     "[Current snapshot]",
     snapshot,
   ].join("\n");
-}
-
-function sessionKey(sessionId?: string | null): string {
-  return isLeadSession(sessionId) ? LEAD_SESSION_ID : sessionId!;
 }
 
 const CONTROL_COMPLETED_MAX = 256;

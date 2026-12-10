@@ -52,14 +52,17 @@ function captureStep(el: Element, action: DemonstrationAction, repair: boolean):
 
 export function installDemonstrationCapture(): () => boolean {
   if (window !== window.top) return () => false;
-  let id: string | null = null;
-  let picking = false;
-  let repairing: DemonstrationAction | undefined;
+  type Capture = { id: string } & (
+    | { mode: "record" | "pick" }
+    | { mode: "repairPick" | "repairRecorded"; action: DemonstrationAction }
+  );
+  let capture: Capture | null = null;
 
   const send = (message: DemonstrationCapture): void => { void chrome.runtime.sendMessage(message).catch(() => {}); };
   const record = (el: Element, action: DemonstrationAction): void => {
-    if (!id) return;
-    const result = captureStep(el, action, repairing !== undefined);
+    if (!capture?.id) return;
+    const { id } = capture;
+    const result = captureStep(el, action, "action" in capture);
     if ("step" in result) send({ type: "web-demonstration-step", id, step: result.step });
     else send({ type: "web-demonstration-blocked", id, ...(result.reason ? { reason: result.reason } : {}) });
   };
@@ -68,15 +71,15 @@ export function installDemonstrationCapture(): () => boolean {
     const target = event.target;
 
     if (!event.isTrusted || event.button !== 0 || !(target instanceof Element) || target.closest(`[${OVERLAY_ATTR}]`)) return;
-    if (picking) {
+    if (capture?.mode === "pick" || capture?.mode === "repairPick") {
       event.preventDefault();
       event.stopImmediatePropagation();
-      const action = repairing ?? "read";
+      const action = capture.mode === "repairPick" ? capture.action : "read";
       const result = action === "read" ? target.closest(READABLE) ?? target.closest("[data-testid],[id]")
         : target.closest(action === "click" ? CLICKABLE : action === "fill" ? "input" : "select");
-      picking = false;
+      capture = capture.mode === "repairPick" ? { ...capture, mode: "repairRecorded" } : { id: capture.id, mode: "record" };
       if (result) record(result, action);
-      else if (id) send({ type: "web-demonstration-blocked", id });
+      else if (capture.id) send({ type: "web-demonstration-blocked", id: capture.id });
 
       return;
     }
@@ -90,7 +93,7 @@ export function installDemonstrationCapture(): () => boolean {
     if (event.target instanceof HTMLSelectElement) record(event.target, "select");
     if (!(event.target instanceof HTMLInputElement)) return;
     if (event.target.type === "checkbox" || event.target.type === "radio") {
-      if (id) send({ type: "web-demonstration-blocked", id, reason: "toggle" });
+      if (capture?.id) send({ type: "web-demonstration-blocked", id: capture.id, reason: "toggle" });
 
       return;
     }
@@ -101,17 +104,18 @@ export function installDemonstrationCapture(): () => boolean {
     if (sender.id !== chrome.runtime.id || message?.type !== "web-demonstration-page") return;
     document.removeEventListener("click", click, true);
     document.removeEventListener("change", change, true);
-    id = message.id;
-    picking = message.pick === true;
-    repairing = message.repair;
+    const { id, repair, pick } = message;
+    if (id === null) capture = null;
+    else if (repair) capture = { id, action: repair, mode: pick === true ? "repairPick" : "repairRecorded" };
+    else capture = { id, mode: pick === true ? "pick" : "record" };
     if (id) {
       document.addEventListener("click", click, true);
-      if (!repairing) document.addEventListener("change", change, true);
+      if (!repair) document.addEventListener("change", change, true);
     }
     respond(true);
   });
   window.addEventListener("pageshow", event => { if (event.persisted) send({ type: "web-demonstration-ready" }); });
   send({ type: "web-demonstration-ready" });
 
-  return () => id !== null;
+  return () => capture !== null;
 }

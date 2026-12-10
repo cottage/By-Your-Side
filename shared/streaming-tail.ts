@@ -460,30 +460,30 @@ function repairInlines(
   return keep === scopeEnd && !suffix ? null : { keptLength: keep, suffix };
 }
 
+type MarkdownBlock = "prose" | "math" | OpenFence;
+
 function scanDocumentStructure(source: string, lines: LineSpan[]): {
-  openFence: OpenFence | null;
-  insideMath: boolean;
+  block: MarkdownBlock;
   lastBlockStartLine: number;
 } {
-  let openFence: OpenFence | null = null;
-  let insideMath = false;
+  let block: MarkdownBlock = "prose";
   let lastBlockStartLine = 0;
 
   for (let idx = 0; idx < lines.length; idx += 1) {
     const line = lines[idx]!;
 
-    if (openFence) {
-      if (isFenceClose(source, line.start, line.end, openFence)) { openFence = null; lastBlockStartLine = idx + 1; }
+    if (typeof block !== "string") {
+      if (isFenceClose(source, line.start, line.end, block)) { block = "prose"; lastBlockStartLine = idx + 1; }
       continue;
     }
-    if (insideMath) {
-      if (countDoubleDollars(source, line.start, line.end) % 2 === 1) { insideMath = false; lastBlockStartLine = idx + 1; }
+    if (block === "math") {
+      if (countDoubleDollars(source, line.start, line.end) % 2 === 1) { block = "prose"; lastBlockStartLine = idx + 1; }
       continue;
     }
     const fence = parseFenceOpen(source, line.start, line.end);
 
-    if (fence) { openFence = { ...fence, openLineStart: line.start }; lastBlockStartLine = idx; continue; }
-    if (countDoubleDollars(source, line.start, line.end) % 2 === 1) { insideMath = true; lastBlockStartLine = idx; continue; }
+    if (fence) { block = { ...fence, openLineStart: line.start }; lastBlockStartLine = idx; continue; }
+    if (countDoubleDollars(source, line.start, line.end) % 2 === 1) { block = "math"; lastBlockStartLine = idx; continue; }
     if (isBlank(source, line.start, line.end)) { lastBlockStartLine = idx + 1; continue; }
     if (idx > lastBlockStartLine && startsBlock(source, line.start, line.end)) {
       const prev = lines[idx - 1]!;
@@ -492,7 +492,7 @@ function scanDocumentStructure(source: string, lines: LineSpan[]): {
     }
   }
 
-  return { openFence, insideMath, lastBlockStartLine };
+  return { block, lastBlockStartLine };
 }
 
 function repairOpenFence(source: string, lastLine: LineSpan, openFence: OpenFence, endsWithNewline: boolean): StreamingTailRepair {
@@ -539,12 +539,12 @@ export function repairStreamingTail(source: string): StreamingTailRepair {
   const lines = splitLines(source);
 
   if (!lines.length) return { keptLength: source.length, suffix: "", text: source, insideFence: false, insideMath: false };
-  const { openFence, insideMath, lastBlockStartLine } = scanDocumentStructure(source, lines);
+  const { block, lastBlockStartLine } = scanDocumentStructure(source, lines);
   const lastLine = lines[lines.length - 1]!;
   const endsWithNewline = source.endsWith("\n");
 
-  if (insideMath) return { keptLength: source.length, suffix: "", text: source, insideFence: false, insideMath: true };
-  if (openFence) return repairOpenFence(source, lastLine, openFence, endsWithNewline);
+  if (block === "math") return { keptLength: source.length, suffix: "", text: source, insideFence: false, insideMath: true };
+  if (typeof block !== "string") return repairOpenFence(source, lastLine, block, endsWithNewline);
 
   const tagOrRef = TRAILING_TAG_OR_REF.exec(source);
 
