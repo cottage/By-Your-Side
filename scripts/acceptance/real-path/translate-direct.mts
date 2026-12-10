@@ -1,7 +1,7 @@
 import { createServer } from "node:http";
 import { mkdir, writeFile } from "node:fs/promises";
 import { join } from "node:path";
-import { launchRealPath, requireHeadless, REPO, siteAddress, sleep, until, type Json } from "./harness.mts";
+import { createChecks, launchRealPath, requireHeadless, REPO, siteAddress, sleep, until, type Json } from "./harness.mts";
 import { startScriptedModel } from "./scripted-model.mts";
 
 requireHeadless();
@@ -13,8 +13,7 @@ await new Promise<void>(r => site.listen(0, "127.0.0.1", r));
 const origin = `http://127.0.0.1:${siteAddress(site).port}`;
 const model = await startScriptedModel([], { delayMs: 800 });
 const rp = await launchRealPath();
-const checks: Array<{ name: string; pass: boolean; actual: Json }> = [];
-const check = (name: string, pass: boolean, actual: Json) => { checks.push({ name, pass, actual }); console.log(`${pass ? "PASS" : "FAIL"} ${name}`, JSON.stringify(actual)); };
+const { checks, check } = createChecks<Json>();
 const WATCH = `(() => { const tr = window.__tr = { t0: performance.now(), done: null }; new MutationObserver(() => { if (tr.done === null && document.querySelector('[data-bys-translation="true"]')) tr.done = performance.now(); }).observe(document.documentElement, { subtree: true, childList: true }); return true; })()`;
 const NODES = "document.querySelectorAll('[data-bys-translation]').length";
 type Watch = { t0: number; done: number | null };

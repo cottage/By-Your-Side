@@ -1,6 +1,6 @@
 import { mkdir, writeFile } from "node:fs/promises";
 import { join } from "node:path";
-import { REPO, launchRealPath, requireHeadless, until, type Json } from "./harness.mts";
+import { createChecks, REPO, launchRealPath, requireHeadless, until, type Json } from "./harness.mts";
 import { startScriptedModel, type Rule, type TextStep } from "./scripted-model.mts";
 
 requireHeadless();
@@ -42,8 +42,7 @@ const model = await startScriptedModel(rules, undefined, payload => {
   if (result && replies.has(id)) replies.get(id)!.text = `工具实际返回：\n\n\`\`\`text\n${textOf(result.content)}\n\`\`\`\n本次记录结束。`;
 });
 const rp = await launchRealPath();
-const checks: Array<{ name: string; pass: boolean; actual: Json }> = [];
-const check = (name: string, pass: boolean, actual: Json) => { checks.push({ name, pass, actual }); console.log(`${pass ? "PASS" : "FAIL"} ${name}`, JSON.stringify(actual)); };
+const { checks, check } = createChecks<Json>();
 const observedRequests: string[] = [];
 let panel = "";
 const escape = (s: string) => s.replaceAll("&", "&amp;").replaceAll("<", "&lt;").replaceAll('"', "&quot;");

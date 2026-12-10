@@ -1,6 +1,6 @@
 import { mkdir, writeFile } from "node:fs/promises";
 import { join } from "node:path";
-import { REPO, launchRealPath, requireHeadless, sleep, until, type Json } from "./harness.mts";
+import { createChecks, REPO, launchRealPath, requireHeadless, sleep, until, type Json } from "./harness.mts";
 import { DEFAULT_TEST_MODEL, loadModelPlan, modelStorageItems } from "./inproc-config.mts";
 
 requireHeadless();
@@ -14,8 +14,7 @@ if ("error" in plan) {
   process.exitCode = 2;
 } else {
   const rp = await launchRealPath();
-  const checks: Array<{ name: string; pass: boolean; actual: Json }> = [];
-  const check = (name: string, pass: boolean, actual: Json) => { checks.push({ name, pass, actual }); console.log(`${pass ? "PASS" : "FAIL"} ${name}`, JSON.stringify(actual)); };
+  const { checks, check } = createChecks<Json>();
   let panel = "";
   let work = "";
   const idle = 'document.querySelector("#send-btn")?.disabled===false && !document.querySelector("#status-pill")?.classList.contains("running")';

@@ -1,7 +1,7 @@
 import { mkdir, writeFile } from "node:fs/promises";
 import { createServer } from "node:http";
 import { join } from "node:path";
-import { REPO, launchRealPath, requireHeadless, siteAddress, sleep, until, type Json } from "./harness.mts";
+import { createChecks, REPO, launchRealPath, requireHeadless, siteAddress, sleep, until, type Json } from "./harness.mts";
 import { startScriptedModel } from "./scripted-model.mts";
 requireHeadless();
 const out = join(REPO, "out/acceptance/real-path", `${new Date().toISOString().replace(/[:.]/g, "-")}-site-notes`);
@@ -22,8 +22,7 @@ const model = await startScriptedModel([
   {match:ask,steps:[{tool:{name:"navigate",args:{url:url+"?tenant=synthetic-b"}}},{tool:{name:"fill",args:{target:"#missing",value:"fixture"}}},{tool:{name:"fill",args:{target:"#q",value:"fixture"}}},{tool:{name:"click",args:{target:"#go"}}},{text:final}]},
 ],undefined,payload=>{received.push(payload);if(JSON.stringify(payload).includes('"visitedHosts"') || JSON.stringify(payload).includes('\\"visitedHosts\\"')) noteCalls++;});
 const rp = await launchRealPath();
-const checks:Array<{name:string;pass:boolean;actual:Json}>=[];
-const check=(name:string,pass:boolean,actual:Json)=>{checks.push({name,pass,actual});console.log(`${pass?"PASS":"FAIL"} ${name}`,JSON.stringify(actual));};
+const { checks, check } = createChecks<Json>();
 let panel="";
 let firstPanelId="";
 const readNotes=()=>rp.evaluate(panel, `new Promise((resolve,reject)=>{const r=indexedDB.open('sideagent-memory',1);r.onerror=()=>reject(String(r.error));r.onsuccess=()=>{const d=r.result,q=d.transaction('kv').objectStore('kv').get('site-notes');q.onsuccess=()=>{resolve(q.result??null);d.close()};q.onerror=()=>reject(String(q.error));};})`);

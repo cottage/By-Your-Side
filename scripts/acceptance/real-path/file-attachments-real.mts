@@ -2,7 +2,7 @@ import { readFileSync } from "node:fs";
 import { mkdir, writeFile } from "node:fs/promises";
 import { homedir } from "node:os";
 import { join } from "node:path";
-import { REPO, launchRealPath, requireHeadless, until, type Json } from "./harness.mts";
+import { createChecks, REPO, launchRealPath, requireHeadless, until, type Json } from "./harness.mts";
 
 requireHeadless();
 
@@ -28,8 +28,7 @@ const EXPECT: Array<{ item: string; any: string[] }> = [
 ];
 
 const rp = await launchRealPath();
-const checks: Array<{ name: string; pass: boolean; actual: Json }> = [];
-const check = (name: string, pass: boolean, actual: Json) => { checks.push({ name, pass, actual }); console.log(`${pass ? "PASS" : "FAIL"} ${name}`, JSON.stringify(actual)); };
+const { checks, check } = createChecks<Json>();
 let answer = "";
 
 try {

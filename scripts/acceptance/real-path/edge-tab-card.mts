@@ -1,7 +1,7 @@
 import { createServer } from "node:http";
 import { mkdir, writeFile } from "node:fs/promises";
 import { join } from "node:path";
-import { launchRealPath, requireHeadless, REPO, siteAddress, sleep, until, type Json } from "./harness.mts";
+import { createChecks, launchRealPath, requireHeadless, REPO, siteAddress, sleep, until, type Json } from "./harness.mts";
 import { configureViaSettings } from "./inproc-config.mts";
 import { startScriptedModel } from "./scripted-model.mts";
 
@@ -18,8 +18,7 @@ const fill = (i: number, delayMs = 0) => ({ tool: { name: "fill", args: { target
 const payloads: string[] = [];
 const model = await startScriptedModel([{ match: "报名表五项", steps: [fill(1), fill(2, 1500), fill(3, 9000), fill(4, 15000), fill(5), { text: "五项都填好了。" }] }], undefined, p => { payloads.push(JSON.stringify(p.messages)); });
 const rp = await launchRealPath();
-const checks: Array<{ name: string; pass: boolean; actual: Json }> = [];
-const check = (name: string, pass: boolean, actual: Json) => { checks.push({ name, pass, actual }); console.log(`${pass ? "PASS" : "FAIL"} ${name}`, JSON.stringify(actual)); };
+const { checks, check } = createChecks<Json>();
 const MID_Y = 84;
 type Rect = { x: number; y: number; width: number; height: number };
 type Tab = { shown: boolean; tone: string | null; a: string; rect: Rect | null; button: Rect | null; offset: number | null; task: boolean; card: { rect: Rect; input: Rect; goal: string; steps: number; placeholder: string } | null };

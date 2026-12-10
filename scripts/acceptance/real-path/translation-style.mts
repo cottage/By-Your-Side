@@ -1,7 +1,7 @@
 import { createServer } from "node:http";
 import { mkdir, writeFile } from "node:fs/promises";
 import { join } from "node:path";
-import { launchRealPath, requireHeadless, REPO, siteAddress, until, type Json } from "./harness.mts";
+import { createChecks, launchRealPath, requireHeadless, REPO, siteAddress, until, type Json } from "./harness.mts";
 import { startScriptedModel } from "./scripted-model.mts";
 
 requireHeadless();
@@ -22,8 +22,7 @@ const model = await startScriptedModel([
   if (system.startsWith("Translate the supplied webpage text")) prompts.push(system);
 });
 const rp = await launchRealPath();
-const checks: Array<{ name: string; pass: boolean; actual: Json }> = [];
-const check = (name: string, pass: boolean, actual: Json) => { checks.push({ name, pass, actual }); console.log(`${pass ? "PASS" : "FAIL"} ${name}`, JSON.stringify(actual)); };
+const { checks, check } = createChecks<Json>();
 const CUSTOM = "术语保留英文，语气口语一点";
 
 try {

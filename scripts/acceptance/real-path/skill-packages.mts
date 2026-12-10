@@ -1,7 +1,7 @@
 import { mkdir, writeFile } from "node:fs/promises";
 import { createServer } from "node:http";
 import { join } from "node:path";
-import { REPO, launchRealPath, requireHeadless, siteAddress, until, type Json } from "./harness.mts";
+import { createChecks, REPO, launchRealPath, requireHeadless, siteAddress, until, type Json } from "./harness.mts";
 import { PRODUCT_DATA, startScriptedModel, type Rule } from "./scripted-model.mts";
 
 requireHeadless();
@@ -57,8 +57,7 @@ const model = await startScriptedModel(rules, undefined, payload => {
   turns.set(text, messages.slice(at + 1).filter(message => message.role === "tool").map(message => textOf(message.content)));
 });
 const rp = await launchRealPath({ chromeArgs: [`--host-resolver-rules=MAP ${host} 127.0.0.1:${siteAddress(site).port}`, `--ip-address-space-overrides=127.0.0.1:${siteAddress(site).port}=public`, "--no-proxy-server"] });
-const checks: Array<{ name: string; pass: boolean; actual: Json }> = [];
-const check = (name: string, pass: boolean, actual: Json) => { checks.push({ name, pass, actual }); console.log(`${pass ? "PASS" : "FAIL"} ${name}`, JSON.stringify(actual)); };
+const { checks, check } = createChecks<Json>();
 let panel = "";
 let work = "";
 const idle = 'document.querySelector("#send-btn")?.disabled===false && !document.querySelector("#status-pill")?.classList.contains("running")';

@@ -1,7 +1,7 @@
 import { createServer } from "node:http";
 import { mkdir, writeFile } from "node:fs/promises";
 import { join } from "node:path";
-import { REPO, launchRealPath, requireHeadless, siteAddress, sleep, until, type Json } from "./harness.mts";
+import { createChecks, REPO, launchRealPath, requireHeadless, siteAddress, sleep, until, type Json } from "./harness.mts";
 import { startScriptedModel, type Step } from "./scripted-model.mts";
 
 requireHeadless();
@@ -21,8 +21,7 @@ const site = createServer((_req, res) => res.writeHead(200, { "content-type": "t
 
 await new Promise<void>(done => site.listen(0, "127.0.0.1", done));
 
-const checks: Array<{ name: string; pass: boolean; actual: Json }> = [];
-const check = (name: string, pass: boolean, actual: Json) => { checks.push({ name, pass, actual }); console.log(`${pass ? "PASS" : "FAIL"} ${name}`, JSON.stringify(actual)); };
+const { checks, check } = createChecks<Json>();
 const answers = `[...document.querySelectorAll(".msg.assistant")].filter(m => !m.closest("details")).map(m => m.textContent).join("\\n")`;
 const running = `document.querySelector("#status-pill")?.classList.contains("running") || document.querySelector("#send-btn")?.classList.contains("stopping")`;
 

@@ -2,7 +2,7 @@ import { createServer } from "node:http";
 import { createHash } from "node:crypto";
 import { mkdir, readFile, readdir, writeFile } from "node:fs/promises";
 import { join } from "node:path";
-import { REPO, launchRealPath, requireHeadless, siteAddress, until, type Json } from "./harness.mts";
+import { createChecks, REPO, launchRealPath, requireHeadless, siteAddress, until, type Json } from "./harness.mts";
 import { startScriptedModel, type Rule } from "./scripted-model.mts";
 import { loadModelPlan, modelStorageItems } from "./inproc-config.mts";
 
@@ -82,8 +82,7 @@ const rp = await launchRealPath({ headed });
 const progress = setInterval(() => console.log(`进度：图片请求 ${requests.filter(path => path.startsWith("GET /images/")).length}/6，接收商品 ${received.length}/6`), 15_000);
 let panelId: string | undefined;
 let workId: string | undefined;
-const checks: Array<{ name: string; pass: boolean; actual: Json }> = [];
-const check = (name: string, pass: boolean, actual: Json) => { checks.push({ name, pass, actual }); console.log(`${pass ? "PASS" : "FAIL"} ${name}`, JSON.stringify(actual)); };
+const { checks, check } = createChecks<Json>();
 try {
   const blank = await until(async () => (await rp.targets()).find(t => t.type === "page" && t.url === "about:blank"), 10_000, "工作页");
   const work = await rp.attach(blank.targetId);

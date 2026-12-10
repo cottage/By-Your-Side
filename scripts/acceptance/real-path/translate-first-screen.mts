@@ -1,7 +1,7 @@
 import { createServer } from "node:http";
 import { mkdir, writeFile } from "node:fs/promises";
 import { join } from "node:path";
-import { launchRealPath, requireHeadless, REPO, siteAddress, sleep, until, type Json } from "./harness.mts";
+import { createChecks, launchRealPath, requireHeadless, REPO, siteAddress, sleep, until, type Json } from "./harness.mts";
 import { startScriptedModel } from "./scripted-model.mts";
 
 requireHeadless();
@@ -21,8 +21,7 @@ const model = await startScriptedModel([
   { match: "翻译一下 serendipity", steps: [{ text: "serendipity 意思是「意外发现美好事物的运气」。", delayMs: THINK_MS }] },
 ], { delayMs: 1500 });
 const rp = await launchRealPath();
-const checks: Array<{ name: string; pass: boolean; actual: Json }> = [];
-const check = (name: string, pass: boolean, actual: Json) => { checks.push({ name, pass, actual }); console.log(`${pass ? "PASS" : "FAIL"} ${name}`, JSON.stringify(actual)); };
+const { checks, check } = createChecks<Json>();
 const WATCH = `(() => { const tr = window.__tr = { t0: performance.now(), mark: null, done: null }; new MutationObserver(() => { const now = performance.now(); if (tr.mark === null && document.querySelector('[data-bys-translation]')) tr.mark = now; if (tr.done === null && document.querySelector('[data-bys-translation="true"]')) tr.done = now; }).observe(document.documentElement, { subtree: true, childList: true }); return true; })()`;
 type Watch = { t0: number; mark: number | null; done: number | null };
 

@@ -1,7 +1,7 @@
 import { mkdir, writeFile } from "node:fs/promises";
 import { createServer } from "node:http";
 import { join } from "node:path";
-import { REPO, launchRealPath, siteAddress, sleep, until, type Json } from "./harness.mts";
+import { createChecks, REPO, launchRealPath, siteAddress, sleep, until, type Json } from "./harness.mts";
 import { startScriptedModel } from "./scripted-model.mts";
 
 if (!process.argv.includes("--headed")) {
@@ -59,8 +59,7 @@ const SPY = `(() => { if (globalThis.__acts) return true; globalThis.__acts = []
     chrome[ns][fn] = (...a) => { __acts.push({ t: Date.now(), call: ns + "." + fn, args: JSON.stringify(a).slice(0, 200), stack: (new Error().stack || "").split("\\n").slice(2, 7).join(" | ") }); return orig(...a); }; }
   chrome.tabs.onActivated.addListener((i) => __acts.push({ t: Date.now(), activated: i.tabId })); return true; })()`;
 const rp = await launchRealPath({ headed: true });
-const checks: Array<{ name: string; pass: boolean; actual: Json }> = [];
-const check = (name: string, pass: boolean, actual: Json) => { checks.push({ name, pass, actual }); console.log(`${pass ? "PASS" : "FAIL"} ${name}`, JSON.stringify(actual)); };
+const { checks, check } = createChecks<Json>();
 
 try {
   const user = await rp.attach((await rp.targets()).find(t => t.url === "about:blank")!.targetId);

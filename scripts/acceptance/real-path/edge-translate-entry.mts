@@ -1,6 +1,6 @@
 import { mkdir, writeFile } from "node:fs/promises";
 import { join } from "node:path";
-import { launchRealPath, requireHeadless, REPO, sleep, until, type Json } from "./harness.mts";
+import { createChecks, launchRealPath, requireHeadless, REPO, sleep, until, type Json } from "./harness.mts";
 import { startScriptedModel } from "./scripted-model.mts";
 
 requireHeadless();
@@ -9,8 +9,7 @@ await mkdir(out, { recursive: true });
 const PAGE = "https://en.wikipedia.org/wiki/Duplex_(telecommunications)";
 const model = await startScriptedModel([], { delayMs: 1500 });
 const rp = await launchRealPath();
-const checks: Array<{ name: string; pass: boolean; actual: Json }> = [];
-const check = (name: string, pass: boolean, actual: Json) => { checks.push({ name, pass, actual }); console.log(`${pass ? "PASS" : "FAIL"} ${name}`, JSON.stringify(actual)); };
+const { checks, check } = createChecks<Json>();
 type DomNode = { nodeValue?: string; attributes?: string[]; children?: DomNode[]; shadowRoots?: DomNode[] };
 const kids = (node: DomNode) => [...(node.children ?? []), ...(node.shadowRoots ?? [])];
 const texts = (node: DomNode): string => [node.nodeValue ?? "", ...kids(node).map(texts)].join(" ");

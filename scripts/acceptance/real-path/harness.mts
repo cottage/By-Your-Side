@@ -25,6 +25,15 @@ export type Json = string | number | boolean | null | undefined | readonly Json[
 
 export type JsonRecord = { [key: string]: Json };
 
+export function createChecks<T>() {
+  const checks: Array<{ name: string; pass: boolean; actual: T }> = [];
+  const check = (name: string, pass: boolean, actual: T) => {
+    checks.push({ name, pass, actual });
+    console.log(`${pass ? "PASS" : "FAIL"} ${name}`, JSON.stringify(actual));
+  };
+  return { checks, check };
+}
+
 export function siteAddress(server: { address(): AddressInfo | string | null }): AddressInfo {
   const address = server.address();
 

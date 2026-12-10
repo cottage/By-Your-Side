@@ -2,7 +2,7 @@ import { execFileSync } from "node:child_process";
 import { mkdir, readFile, writeFile } from "node:fs/promises";
 import { createServer } from "node:https";
 import { join } from "node:path";
-import { REPO, launchRealPath, requireHeadless, siteAddress, until, type Json } from "./harness.mts";
+import { createChecks, REPO, launchRealPath, requireHeadless, siteAddress, until, type Json } from "./harness.mts";
 import { startScriptedModel, type Rule, type Step, type TextStep } from "./scripted-model.mts";
 
 requireHeadless();
@@ -87,8 +87,7 @@ execFileSync("openssl", ["req", "-x509", "-newkey", "rsa:2048", "-nodes", "-days
 const site = createServer({ key: await readFile(join(out, "key.pem")), cert: await readFile(join(out, "cert.pem")) }, (_req, res) => res.writeHead(200, { "content-type": "text/html; charset=utf-8" }).end(flomo()));
 await new Promise<void>(done => site.listen(0, "127.0.0.1", done));
 const rp = await launchRealPath({ chromeArgs: [`--host-resolver-rules=MAP v.flomoapp.com 127.0.0.1:${siteAddress(site).port}`, "--no-proxy-server", "--ignore-certificate-errors"] });
-const checks: Array<{ name: string; pass: boolean; actual: Json }> = [];
-const check = (name: string, pass: boolean, actual: Json) => { checks.push({ name, pass, actual }); console.log(`${pass ? "PASS" : "FAIL"} ${name}`, JSON.stringify(actual)); };
+const { checks, check } = createChecks<Json>();
 let panel = "";
 try {
   const work = await rp.attach((await rp.targets()).find(target => target.url === "about:blank")!.targetId);

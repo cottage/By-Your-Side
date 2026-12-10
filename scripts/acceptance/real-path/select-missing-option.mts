@@ -1,7 +1,7 @@
 import { mkdir, writeFile } from "node:fs/promises";
 import { createServer } from "node:http";
 import { join } from "node:path";
-import { REPO, launchRealPath, requireHeadless, siteAddress, until, type Json } from "./harness.mts";
+import { createChecks, REPO, launchRealPath, requireHeadless, siteAddress, until, type Json } from "./harness.mts";
 import { startScriptedModel, type TextStep } from "./scripted-model.mts";
 
 requireHeadless();
@@ -17,8 +17,7 @@ const model = await startScriptedModel([{ match: TASK, steps: [{ tool: { name: "
 const site = createServer((_q, r) => r.writeHead(200, { "content-type": "text/html;charset=utf-8" }).end('<!doctype html><meta charset=utf-8><title>收货信息</title><h1>收货信息</h1><label>城市 <select id="city"><option>北京</option><option selected>上海</option><option>广州</option></select></label>'));
 await new Promise<void>(done => site.listen(0, "127.0.0.1", done));
 const rp = await launchRealPath();
-const checks: Array<{ name: string; pass: boolean; actual: Json }> = [];
-const check = (name: string, pass: boolean, actual: Json) => { checks.push({ name, pass, actual }); console.log(`${pass ? "PASS" : "FAIL"} ${name}`, JSON.stringify(actual)); };
+const { checks, check } = createChecks<Json>();
 try {
   const work = await rp.attach((await rp.targets()).find(t => t.url === "about:blank")!.targetId);
   await rp.cdp.send("Page.navigate", { url: `http://127.0.0.1:${siteAddress(site).port}/` }, work);

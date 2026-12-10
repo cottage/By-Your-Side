@@ -1,7 +1,7 @@
 import { mkdir, writeFile } from "node:fs/promises";
 import { createServer } from "node:http";
 import { join } from "node:path";
-import { REPO, launchRealPath, requireHeadless, siteAddress, sleep, until } from "./harness.mts";
+import { createChecks, REPO, launchRealPath, requireHeadless, siteAddress, sleep, until } from "./harness.mts";
 import { startScriptedModel } from "./scripted-model.mts";
 import { MEMORY_FORMAT_VERSION } from "../../../shared/memory.js";
 
@@ -19,8 +19,7 @@ const OLD = ["old-a", "old-b"].map(name => `${origin}/${name}`);
 const NEW = ["new-x", "new-y"].map(name => `${origin}/${name}`);
 const model = await startScriptedModel([{ match: ASK, steps: [{ text: "好的。" }] }]);
 const rp = await launchRealPath();
-const checks: Array<{ name: string; pass: boolean; actual: unknown }> = [];
-const check = (name: string, pass: boolean, actual: unknown) => { checks.push({ name, pass, actual }); console.log(`${pass ? "PASS" : "FAIL"} ${name}`, JSON.stringify(actual)); };
+const { checks, check } = createChecks<unknown>();
 const memoryJs = (body: string) => `new Promise((ok,no)=>{const r=indexedDB.open('sideagent-memory');r.onerror=()=>no(r.error);r.onsuccess=()=>{const db=r.result;const tx=db.transaction('kv','readwrite');const store=tx.objectStore('kv');const q=store.get('memories');q.onsuccess=()=>{const doc=JSON.parse(q.result??'null')??{format:${MEMORY_FORMAT_VERSION},rev:0,methodRev:0,entries:[],forgottenExperiences:[]};${body};doc.rev++;store.put(JSON.stringify(doc)+'\\n','memories')};tx.oncomplete=()=>{db.close();ok(true)};tx.onerror=()=>no(tx.error)}})`;
 const opened = async (urls: string[]) => (await rp.targets()).filter(t => t.type === "page" && urls.some(url => t.url.startsWith(url))).map(t => t.url.slice(origin.length));
 

@@ -1,7 +1,7 @@
 import { mkdir, writeFile } from "node:fs/promises";
 import { createServer } from "node:http";
 import { join } from "node:path";
-import { REPO, launchRealPath, requireHeadless, siteAddress, sleep, until, type Json } from "./harness.mts";
+import { createChecks, REPO, launchRealPath, requireHeadless, siteAddress, sleep, until, type Json } from "./harness.mts";
 import { startScriptedModel, type Step } from "./scripted-model.mts";
 
 requireHeadless();
@@ -58,8 +58,7 @@ const model = await startScriptedModel([
 ], undefined, payload => onPayload(payload));
 
 const rp = await launchRealPath();
-const checks: Array<{ name: string; pass: boolean; actual: Json }> = [];
-const check = (name: string, pass: boolean, actual: Json) => { checks.push({ name, pass, actual }); console.log(`${pass ? "PASS" : "FAIL"} ${name}`, JSON.stringify(actual)); };
+const { checks, check } = createChecks<Json>();
 
 type Sample = { part: string; after: string; receipt?: number; activeId: number | null; activeTitle: string; userVisibility?: string; atMs: number };
 const samples: Sample[] = [];
