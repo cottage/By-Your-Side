@@ -1,3 +1,4 @@
+import { el } from "../shared/display.js";
 import { plainError } from "../../../shared/user-facing.js";
 import { targetWindowId } from "./target-window.js";
 import { siteGlyph } from "./answer-actions.js";
@@ -26,13 +27,6 @@ interface TabMentions {
 const MAX = 6;
 const FLIP_MS = 200;
 const EXIT_MS = 110;
-
-function el<K extends keyof HTMLElementTagNameMap>(tag: K, cls?: string, text?: string): HTMLElementTagNameMap[K] {
-  const node = document.createElement(tag);
-  if (cls) node.className = cls;
-  if (text != null) node.textContent = text;
-  return node;
-}
 
 export function hostOf(url: string): string {
   try { return new URL(url).host.replace(/^www\./, ""); } catch { return ""; }

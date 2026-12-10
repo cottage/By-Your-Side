@@ -1,3 +1,4 @@
+import { el } from "../shared/display.js";
 import { answerPlainText, listResultActions, runPrimaryAction, showCopied, showFailed, type ResultAction } from "./answer-actions.js";
 import { uiEvent } from "./ui-trace.js";
 import { reducedMotion } from "./branch-graph.js";
@@ -8,13 +9,6 @@ interface AnswerCommand {
   close: () => void;
   isOpen: () => boolean;
   syncHint: () => void;
-}
-
-function el<K extends keyof HTMLElementTagNameMap>(tag: K, cls?: string, text?: string): HTMLElementTagNameMap[K] {
-  const node = document.createElement(tag);
-  if (cls) node.className = cls;
-  if (text != null) node.textContent = text;
-  return node;
 }
 
 export function mountAnswerCommand(opts: {

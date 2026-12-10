@@ -1,3 +1,4 @@
+import { clipText } from "../shared/display.js";
 import type { TaskView } from "../../../shared/task-view.js";
 import type { TaskActionRequest } from "../../../shared/task-actions.js";
 import type { PageContext } from "../../../shared/protocol.js";
@@ -70,10 +71,6 @@ function checkedRemaining(view: TaskView): string[] | null {
 
 function unverifiedGoal(view: TaskView, item: { status: string }): boolean {
   return view.goalsListed === true && item.status === "pending";
-}
-
-function clipText(text: string, max: number): string {
-  return text.length > max ? `${text.slice(0, max - 1)}…` : text;
 }
 
 function compactLine(view: TaskView, checkpointUnavailable: boolean, remaining: ResumeSummary["remaining"], blocking: string | null): string {

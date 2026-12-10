@@ -1,3 +1,4 @@
+import { loadFileRead } from "../shared/file-read.js";
 import { plainError } from "../../../shared/user-facing.js";
 import { isAttachment, type Attachment, type FileAttachment, type FileFormat, type ImageAttachment } from "../../../shared/protocol.js";
 import { isCircling, removeCircle, startCircling } from "./circle-select.js";
@@ -5,17 +6,6 @@ import { fileChip, fileMeta } from "./file-chip.js";
 import { readableFormat, unsupportedReason } from "./file-read/formats.js";
 
 const ATTACHMENTS_MAX = 16;
-
-type FileReadModule = typeof import("./file-read/index.js");
-
-let fileReadModule: Promise<FileReadModule> | null = null;
-
-function loadFileRead(): Promise<FileReadModule> {
-  fileReadModule ??= import(chrome.runtime.getURL("file-read.js")) as Promise<FileReadModule>;
-  fileReadModule.catch(() => { fileReadModule = null; });
-
-  return fileReadModule;
-}
 
 const TILE_PERIMETER = 194;
 

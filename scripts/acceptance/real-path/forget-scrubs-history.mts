@@ -1,3 +1,4 @@
+import { idbOpen, newConversation, putDoc } from "../fixtures/memory-profile.mts";
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
 import { mkdir, rm, writeFile } from "node:fs/promises";
 import { join } from "node:path";
@@ -105,20 +106,6 @@ const shot = async (name: string) => {
   await rp.screenshot(panel, join(artifacts, `${name}.png`));
 };
 
-const idbOpen = `async () => {
-  const exists = (await indexedDB.databases()).some((d) => d.name === "sideagent-memory");
-  return await new Promise((res, rej) => {
-    const r = exists ? indexedDB.open("sideagent-memory") : indexedDB.open("sideagent-memory", 1);
-    r.onupgradeneeded = () => { if (!r.result.objectStoreNames.contains("kv")) r.result.createObjectStore("kv"); };
-    r.onsuccess = () => res(r.result); r.onerror = () => rej(r.error);
-  });
-}`;
-
-async function putDoc(key: "memories" | "tasks", value: string) {
-  await rp.evaluate(ext, `(async () => { const db = await (${idbOpen})(); const tx = db.transaction("kv", "readwrite"); tx.objectStore("kv").put(${JSON.stringify(value)}, ${JSON.stringify(key)});
-    await new Promise((res, rej) => { tx.oncomplete = res; tx.onerror = () => rej(tx.error); }); db.close(); return true; })()`);
-}
-
 async function storedIds(): Promise<string[]> {
   const text = await rp.evaluate(ext, `(async () => { const db = await (${idbOpen})(); const v = await new Promise((res, rej) => { const r = db.transaction("kv").objectStore("kv").get("memories"); r.onsuccess = () => res(r.result ?? null); r.onerror = () => rej(r.error); }); db.close(); return v; })()`);
 
@@ -128,12 +115,6 @@ async function storedIds(): Promise<string[]> {
 const NOW = Date.now();
 
 const memory = (id: string, text: string): JsonRecord => ({ id, factId: id, version: 1, text, scope: { kind: "all" }, sourceConversationId: "seed", createdAt: NOW - 60_000, updatedAt: NOW - 60_000, kind: "profile", status: "active", sourceQuote: text, useCount: 0, formatVersion: 3 });
-
-async function newConversation() {
-  await rp.click(panel, "#conversation-new");
-  await until(async () => (await rp.evaluate(panel, `document.querySelectorAll(".msg.user").length === 0 && !document.querySelector("#conversation-new").disabled`)) || undefined, 15_000, "新会话");
-  await sleep(800);
-}
 
 async function currentConversation(): Promise<string> {
   await rp.click(panel, "#conversation-switcher");
@@ -214,13 +195,13 @@ try {
   await rp.cdp.send("Target.closeTarget", { targetId: run.settingsTargetId });
   await until(async () => { const s = await read(); return s.connected && s.ready ? s : undefined; }, 90_000, "侧栏就绪", 500);
 
-  await putDoc("memories", JSON.stringify({ format: 3, rev: 1, entries: [memory("seed-email", EMAIL), memory("seed-lang", LANG)] }) + "\n");
-  await putDoc("tasks", JSON.stringify({ format: 1, tasks: [] }) + "\n");
+  await putDoc(rp, ext, "memories", JSON.stringify({ format: 3, rev: 1, entries: [memory("seed-email", EMAIL), memory("seed-lang", LANG)] }) + "\n");
+  await putDoc(rp, ext, "tasks", JSON.stringify({ format: 1, tasks: [] }) + "\n");
 
-  await newConversation();
+  await newConversation(rp, panel);
   const a1 = has(await turn());
   const convA = await currentConversation();
-  await newConversation();
+  await newConversation(rp, panel);
   const b1 = has(await turn());
   check("F1", "忘掉前：两个会话的请求里都带着这条邮箱", a1.email >= 1 && b1.email >= 1, { a1, b1 });
 

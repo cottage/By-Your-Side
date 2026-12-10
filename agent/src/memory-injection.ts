@@ -1,3 +1,4 @@
+import { isObjectValue as record } from "../../shared/record.js";
 import type { MemoryEntry } from "../../shared/memory.js";
 import type { TaskHistoryEntry } from "../../shared/task-history.js";
 import { RUN_CONTEXT_HEADER } from "./context-fit.js";
@@ -27,10 +28,6 @@ export function hostMemoryBlock(source: HostMemorySource, text: string): string 
 
 function textPart(value: unknown): value is { type: "text"; text: string } {
   return record(value) && value.type === "text" && typeof value.text === "string";
-}
-
-function record(value: unknown): value is Record<string, unknown> {
-  return typeof value === "object" && value !== null;
 }
 
 function texts(message: ContextMessage): string[] {

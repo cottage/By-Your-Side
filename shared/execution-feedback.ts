@@ -1,3 +1,4 @@
+import { asRecord } from "./record.js";
 import type { ToolExecutionFact } from './protocol.js';
 
 const EXECUTION_FEEDBACK_CHANNELS = ['capsule', 'voice', 'none'] as const;
@@ -51,10 +52,6 @@ interface ExecutionFeedbackInput {
   runId?: string | null;
   toolCallId?: string;
   at?: number;
-}
-
-function asRecord(value: unknown): Record<string, unknown> | null {
-  return value !== null && typeof value === 'object' && !Array.isArray(value) ? (value as Record<string, unknown>) : null;
 }
 
 function executionFeedbackKey(tool: string, args?: Record<string, unknown>): string {

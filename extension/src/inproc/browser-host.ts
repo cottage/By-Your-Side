@@ -1,3 +1,4 @@
+import { loadFileRead } from "../shared/file-read.js";
 import { createConversationRuntime, GptLiveSession, LearnedOperationStore, MemoryStore, RealtimeVoiceSession, SiteNotesStore, TaskHistoryStore, startHostCore, useMemoryHabits, usePausedMemory, usePendingMemoryJudgments, useSemanticMemory, useStyleSignals, type ArtifactPersistence, type ClientConn, type DocumentPersistence, type HostCore } from "@sideagent/agent/browser-core";
 import type { SessionLogPort } from "@sideagent/agent/browser-core";
 import { BrowserSemanticMemory } from "./semantic-memory.js";
@@ -18,17 +19,6 @@ import { IdbDocument } from "./document-idb.js";
 import { TaskRecordStore } from '@sideagent/agent/browser-core';
 import { pushedMiniApps, pushedSelfUse, pushedTranslationStyle, pushedContinuation, receiveCoreSettings } from "../shared/core-settings.js";
 import { credentialContents, modelConfig } from "../settings/connections.js";
-
-type FileReadModule = typeof import("../sidepanel/file-read/index.js");
-
-let fileReadModule: Promise<FileReadModule> | null = null;
-
-function loadFileRead(): Promise<FileReadModule> {
-  fileReadModule ??= import(chrome.runtime.getURL("file-read.js")) as Promise<FileReadModule>;
-  fileReadModule.catch(() => { fileReadModule = null; });
-
-  return fileReadModule;
-}
 
 function originalBytes(dataBase64: string): Uint8Array<ArrayBuffer> {
   const binary = atob(dataBase64);

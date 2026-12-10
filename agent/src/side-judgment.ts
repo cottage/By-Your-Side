@@ -1,3 +1,4 @@
+import { isRecord } from "../../shared/record.js";
 import type { Api, AssistantMessage, ImageContent, Model, ModelThinkingLevel, SimpleStreamOptions, TextContent } from "@earendil-works/pi-ai";
 import { thinkingProfile } from "../../shared/model-capabilities.js";
 import { GOAL_CHECK_FORMAT_SUFFIX } from "../../shared/trace-sanitize.js";
@@ -101,7 +102,7 @@ export function parseJsonReply<T>(text: string, guard: (value: unknown) => value
 }
 
 export function isJsonObject(value: unknown): value is object {
-  return !!value && typeof value === "object" && !Array.isArray(value);
+  return isRecord(value);
 }
 
 const modelKey = (model: Model<Api>) => `${model.provider}/${model.id}`;

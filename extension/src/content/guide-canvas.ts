@@ -1,3 +1,4 @@
+import { svgNode as makeSvg } from "../shared/display.js";
 import { cleanGuideTargetName } from "../shared/guide-intent.js";
 import { OVERLAY_ATTR } from "../shared/overlay.js";
 import {
@@ -11,8 +12,6 @@ import {
   type Point2D,
   type RectBox,
 } from "../shared/rough/index.js";
-
-const SVG_NS = "http://www.w3.org/2000/svg";
 
 const NOTE_SELECTOR = "[data-sideagent-note], [data-sideagent-ask]";
 
@@ -174,14 +173,6 @@ export interface GuideCanvas {
   syncStrokeDraw(svg: SVGElement, animate: boolean): void;
   renderGuideOverlay(input: GuideRenderInput): void;
   destroy(): void;
-}
-
-function makeSvg<K extends keyof SVGElementTagNameMap>(tag: K, attrs: Record<string, string | number>): SVGElementTagNameMap[K] {
-  const el = document.createElementNS(SVG_NS, tag);
-
-  for (const [k, v] of Object.entries(attrs)) el.setAttribute(k, String(v));
-
-  return el;
 }
 
 function collectObstacles(targetEl: Element | null, originX: number, originY: number): RectBox[] {

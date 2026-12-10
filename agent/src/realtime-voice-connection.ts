@@ -1,3 +1,4 @@
+import { asRecord } from "../../shared/record.js";
 import { REALTIME_BROWSER_TOOL_NAMES, realtimeBrowserError, REALTIME_BROWSER_TOOLS, REALTIME_BROWSER_INSTRUCTIONS, validateRealtimeBrowserTool, type RealtimeBrowserCall } from './realtime-browser-tools.js';
 import { isExecutionFeedback, type ExecutionFeedback } from '../../shared/execution-feedback.js';
 import WebSocket, {type RawData} from 'ws';
@@ -144,10 +145,6 @@ interface PendingToolCall {
   feedback?: ExecutionFeedback;
   failed?: boolean;
   muted?: boolean;
-}
-
-function asRecord(value: unknown): Record<string, unknown> | null {
-  return value !== null && typeof value === 'object' && !Array.isArray(value) ? (value as Record<string, unknown>) : null;
 }
 
 function asString(value: unknown): string | null {

@@ -1,3 +1,4 @@
+import { isRecord as record } from "../../../shared/record.js";
 import {
   createAssistantMessageEventStream, createProvider, getCurrentSystemPrompt, getCurrentTools, toToolDeclaration,
   type AssistantMessage, type ImageContent, type JsonObject, type Model, type StreamFunction, type TextContent, type ToolCall, type TranscriptContext,
@@ -15,10 +16,6 @@ interface CatalogModel { id: string; name: string }
 interface AntigravityCatalog { models: CatalogModel[]; current: string; images: boolean }
 type Prompt = (TextContent | ImageContent)[];
 type Request = { type: "catalog"; signIn: true } | { type: "prompt"; model: string; prompt: Prompt };
-
-function record(value: unknown): value is Record<string, unknown> {
-  return !!value && typeof value === "object" && !Array.isArray(value);
-}
 
 export function readAntigravityCatalog(value: unknown): AntigravityCatalog | null {
   if (!record(value) || !Array.isArray(value.models)) return null;

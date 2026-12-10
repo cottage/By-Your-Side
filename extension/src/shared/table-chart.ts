@@ -1,3 +1,4 @@
+import { svgNode } from "./display.js";
 import {
   barMagnitudeRatio,
   linePoints,
@@ -28,8 +29,6 @@ export const CHART_QUESTION = "这张表里的数字说明了什么？用一两�
 const MAX_ROWS = 24;
 
 const PLOT_HEIGHT = 104;
-
-const SVG_NS = "http://www.w3.org/2000/svg";
 
 const SCALE: Record<string, number> = { 万: 1e4, 亿: 1e8, k: 1e3, K: 1e3, m: 1e6, M: 1e6 };
 
@@ -106,14 +105,6 @@ export function parseSelectionTable(text: string): SelectionTable | null {
   }
 
   return series.length ? { labels: body.map((row) => row[0] ?? ""), series } : null;
-}
-
-function svgNode<K extends keyof SVGElementTagNameMap>(tag: K, attrs: Record<string, string | number>): SVGElementTagNameMap[K] {
-  const el = document.createElementNS(SVG_NS, tag);
-
-  for (const [k, v] of Object.entries(attrs)) el.setAttribute(k, String(v));
-
-  return el;
 }
 
 function renderVerticalBars(plot: HTMLElement, table: SelectionTable, seriesIndex: number, sort: ChartSortMode): void {

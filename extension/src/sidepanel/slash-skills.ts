@@ -1,3 +1,4 @@
+import { el } from "../shared/display.js";
 import { openDemonstration } from "./demonstration.js";
 import { Zap, createElement as icon } from "lucide";
 import type { SkillOperationSummary } from "../../../shared/protocol.js";
@@ -73,16 +74,6 @@ function sanitize(raw: StoredItem[]): PromptSkill[] {
 
 function siteLabel(site: string): string {
   try { return new URL(site).host.replace(/^www\./, ""); } catch { return site; }
-}
-
-function el<K extends keyof HTMLElementTagNameMap>(tag: K, cls?: string, text?: string): HTMLElementTagNameMap[K] {
-  const node = document.createElement(tag);
-
-  if (cls) node.className = cls;
-
-  if (text != null) node.textContent = text;
-
-  return node;
 }
 
 interface OperationField {

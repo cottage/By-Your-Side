@@ -1,3 +1,4 @@
+import { isRecord as isJsonObject } from "./record.js";
 import { Value } from "typebox/value";
 import type { TSchema } from "typebox";
 import { isWebDemonstration, type WebDemonstration } from "./demonstrated-skill.js";
@@ -67,8 +68,7 @@ export interface LearnedOperationFailure {
 
 export type LearnedOperationResult = LearnedOperationSuccess | LearnedOperationFailure;
 
-export const isJsonObject = (value: unknown): value is JsonObject =>
-  typeof value === "object" && value !== null && !Array.isArray(value);
+export { isJsonObject };
 
 export function operationOrigin(url: string): string | null {
   try {

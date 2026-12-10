@@ -1,3 +1,4 @@
+import { clipText as clipLabel } from "./display.js";
 export type ChartViewMode = "bar" | "hbar" | "line";
 
 export type ChartSortMode = "source" | "desc";
@@ -144,10 +145,6 @@ export function tableToCsv(table: SelectionTable): string {
 
 function xmlEscape(text: string): string {
   return text.replace(/[&<>"']/g, (ch) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[ch] ?? ch));
-}
-
-function clipLabel(text: string, max: number): string {
-  return text.length > max ? `${text.slice(0, max - 1)}…` : text;
 }
 
 export function renderChartExportSvg(

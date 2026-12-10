@@ -1,3 +1,4 @@
+import { isObjectValue as isRecord } from "../../../shared/record.js";
 import {
   createProvider, InMemoryCredentialStore,
   type Api, type AuthOperationOptions, type Credential, type Model, type MutableModels, type Provider,
@@ -252,10 +253,6 @@ function withoutThinkingBlocks(payload: unknown): unknown {
   });
 
   return { ...payload, messages: messages.filter((message: unknown) => !isRecord(message) || message.role !== "assistant" || !Array.isArray(message.content) || message.content.length > 0) };
-}
-
-function isRecord(value: unknown): value is Record<string, unknown> {
-  return typeof value === "object" && value !== null;
 }
 
 const STEPFUN_MODELS = ["step-3.7-flash", "step-3.5-flash-2603", "step-5-preview"];

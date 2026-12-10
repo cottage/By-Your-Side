@@ -2,18 +2,11 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import type { AgentUiEvent } from "../../shared/protocol.js";
 import type { MemoryEntry } from "../../shared/memory.js";
-import { InProcessLock, type DocumentPersistence } from "./document-persistence.js";
+import { memoryDocument } from "../../scripts/acceptance/fixtures/memory-document.js";
 import { ExtensionHost } from "./extension-host.js";
 import { decideMemory, placeMemory, validateMemoryDecision, type MemoryComplete, type MemoryDecision } from "./memory-decision.js";
 import { MemoryRuntime } from "./memory-runtime.js";
 import { MemoryStore } from "./memory-store.js";
-
-function document(): DocumentPersistence {
-  let text: string | null = null;
-  const lock = new InProcessLock();
-
-  return { read: async () => text, exclusive: fn => lock.run(fn), write: async next => { text = next; } };
-}
 
 async function flush(): Promise<void> {
   for (let i = 0; i < 6; i += 1) await new Promise<void>(resolve => setImmediate(resolve));
@@ -42,7 +35,7 @@ const NONE_DECISION: MemoryDecision = {
 };
 
 test("显式格式偏好（句首「以后」+ 记住）：直接落盘，不重复弹确认卡", async () => {
-  const store = new MemoryStore(document());
+  const store = new MemoryStore(memoryDocument());
   const events: AgentUiEvent[] = [];
   const records: Array<{ type: string; data: Record<string, unknown> }> = [];
   let decisionCalls = 0;
@@ -110,7 +103,7 @@ test("显式格式偏好（句首「以后」+ 记住）：直接落盘，不重
 });
 
 test("任务中顺带记住长期偏好：直接落盘、不拦截网页工具、且在新会话注入", async () => {
-  const store = new MemoryStore(document());
+  const store = new MemoryStore(memoryDocument());
   const events: AgentUiEvent[] = [];
   let reviewCalls = 0;
 
@@ -162,7 +155,7 @@ test("任务中顺带记住长期偏好：直接落盘、不拦截网页工具�
 });
 
 test("跨会话无「记住」反转已有偏好：直接 update 替换旧条目，不弹重复卡片", async () => {
-  const store = new MemoryStore(document());
+  const store = new MemoryStore(memoryDocument());
   const events: AgentUiEvent[] = [];
   let reviewCalls = 0;
 
@@ -243,7 +236,7 @@ test("跨会话无「记住」反转已有偏好：直接 update 替换旧条目
 });
 
 test("负向边界（style-feedback）：抱怨上轮回复无「记住」且无已有条目时，不自动写库，交 turn_review 弹卡且点记住仅存 1 条 method", async () => {
-  const store = new MemoryStore(document());
+  const store = new MemoryStore(memoryDocument());
   const events: AgentUiEvent[] = [];
 
   const complete: MemoryComplete = async (system) => {
@@ -283,7 +276,7 @@ test("负向边界（style-feedback）：抱怨上轮回复无「记住」且无
 });
 
 test("负向边界：网站操作纠正与隐式助手纠正不误存为全局个人资料", async () => {
-  const store = new MemoryStore(document());
+  const store = new MemoryStore(memoryDocument());
   const events: AgentUiEvent[] = [];
 
   const complete: MemoryComplete = async (system, input) => {
@@ -363,7 +356,7 @@ test("负向边界：网站操作纠正与隐式助手纠正不误存为全局�
 });
 
 test("混合纠正（独立个人资料 + 网站操作步骤）：两条分别落盘不互相吞掉", async () => {
-  const store = new MemoryStore(document());
+  const store = new MemoryStore(memoryDocument());
   const complete: MemoryComplete = async (system) => {
     if (isDecisionPrompt(system)) {
       return JSON.stringify({
@@ -404,7 +397,7 @@ test("混合纠正（独立个人资料 + 网站操作步骤）：两条分别�
 });
 
 test("瞬时失败不污染同轮缓存：user_memory(change) 首次报错后同轮重试成功保存且无未处理拒绝", async () => {
-  const store = new MemoryStore(document());
+  const store = new MemoryStore(memoryDocument());
   let attempts = 0;
 
   const complete: MemoryComplete = async (system) => {

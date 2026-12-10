@@ -1,3 +1,4 @@
+import { idbOpen, newConversation, putDoc } from "../fixtures/memory-profile.mts";
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
 import { mkdir, rm, writeFile } from "node:fs/promises";
 import { join } from "node:path";
@@ -139,20 +140,6 @@ const shot = async (name: string) => {
   await rp.screenshot(panel, join(artifacts, `${name}.png`));
 };
 
-const idbOpen = `async () => {
-  const exists = (await indexedDB.databases()).some((d) => d.name === "sideagent-memory");
-  return await new Promise((res, rej) => {
-    const r = exists ? indexedDB.open("sideagent-memory") : indexedDB.open("sideagent-memory", 1);
-    r.onupgradeneeded = () => { if (!r.result.objectStoreNames.contains("kv")) r.result.createObjectStore("kv"); };
-    r.onsuccess = () => res(r.result); r.onerror = () => rej(r.error);
-  });
-}`;
-
-async function putDoc(key: "memories" | "tasks", value: string) {
-  await rp.evaluate(ext, `(async () => { const db = await (${idbOpen})(); const tx = db.transaction("kv", "readwrite"); tx.objectStore("kv").put(${JSON.stringify(value)}, ${JSON.stringify(key)});
-    await new Promise((res, rej) => { tx.oncomplete = res; tx.onerror = () => rej(tx.error); }); db.close(); return true; })()`);
-}
-
 async function storedMemories(): Promise<JsonRecord[]> {
   const text = await rp.evaluate(ext, `(async () => { const db = await (${idbOpen})(); const v = await new Promise((res, rej) => { const r = db.transaction("kv").objectStore("kv").get("memories"); r.onsuccess = () => res(r.result ?? null); r.onerror = () => rej(r.error); }); db.close(); return v; })()`);
 
@@ -164,9 +151,9 @@ const NOW = Date.now();
 const memory = (id: string, text: string): JsonRecord => ({ id, factId: id, version: 1, text, scope: { kind: "all" }, sourceConversationId: "seed", createdAt: NOW - 60_000, updatedAt: NOW - 60_000, kind: "profile", status: "active", sourceQuote: text, useCount: 0, formatVersion: 3 });
 
 async function seed(withMemory: boolean, extraTasks: JsonRecord[] = []) {
-  await putDoc("memories", JSON.stringify({ format: 3, rev: 1, entries: withMemory ? [memory("seed-email", EMAIL), memory("seed-lang", LANG)] : [] }) + "\n");
+  await putDoc(rp, ext, "memories", JSON.stringify({ format: 3, rev: 1, entries: withMemory ? [memory("seed-email", EMAIL), memory("seed-lang", LANG)] : [] }) + "\n");
   const task = { id: "seed-task", conversationId: "seed", goal: TASK_GOAL, revisions: [], hosts: [SITE_A], outcome: "complete", summary: TASK_SUMMARY, done: TASK_DONE, unfinished: [], startedAt: NOW - 3_600_000, endedAt: NOW - 3_000_000 };
-  await putDoc("tasks", JSON.stringify({ format: 1, tasks: [...(withMemory ? [task] : []), ...extraTasks] }) + "\n");
+  await putDoc(rp, ext, "tasks", JSON.stringify({ format: 1, tasks: [...(withMemory ? [task] : []), ...extraTasks] }) + "\n");
 }
 
 const DATED_END = NOW + 2 * 86_400_000;
@@ -177,12 +164,6 @@ async function navigate(host: string) {
   await rp.cdp.send("Page.navigate", { url: `http://${host}/` }, work);
   await until(async () => (await rp.evaluate(work, `location.hostname === ${JSON.stringify(host)} && document.readyState === "complete"`).catch(() => false)) || undefined, 15_000, `打开 ${host}`);
   await rp.cdp.send("Target.activateTarget", { targetId: workTargetId });
-  await sleep(800);
-}
-
-async function newConversation() {
-  await rp.click(panel, "#conversation-new");
-  await until(async () => (await rp.evaluate(panel, `document.querySelectorAll(".msg.user").length === 0 && !document.querySelector("#conversation-new").disabled`)) || undefined, 15_000, "新会话");
   await sleep(800);
 }
 
@@ -283,7 +264,7 @@ try {
 
   await seed(false);
   await navigate(SITE_A);
-  await newConversation();
+  await newConversation(rp, panel);
   const empty = await turn(ASK);
   const emptyLine = await lastLine();
   check("R1", "记忆为空：回答下方没有这一行", emptyLine === null && empty.length > 0, { line: emptyLine, requestSeen: empty.length > 0 });
@@ -291,7 +272,7 @@ try {
   await shot("R1-empty");
 
   await seed(true);
-  await newConversation();
+  await newConversation(rp, panel);
   const first = await turn();
   const line1 = await lastLine();
   const sent = has(first);
@@ -355,7 +336,7 @@ try {
   await shot("R4-final");
 
   await navigate(SITE_B);
-  await newConversation();
+  await newConversation(rp, panel);
   const other = has(await turn(ASK_OTHER));
   const otherLine = await lastLine();
   const answered = await hasAnswer();
@@ -370,24 +351,24 @@ try {
   await shot("R1-no-answer");
 
   await seed(false, [datedTask]);
-  await newConversation();
+  await newConversation(rp, panel);
   const notebook = await turn(ASK_NOTEBOOK);
   const notebookLine = await lastLine();
   check("#287", "新会话问笔记本：订会议室那件事照常发给模型", notebook.includes(DATED_DONE), { sent: notebook.includes(DATED_DONE) });
   const notebookAnswered = await hasAnswer();
   check("#287", "新会话问笔记本：有回答，回答下没有「本轮提供的过往任务…」", notebookAnswered && notebookLine === null, { answered: notebookAnswered, line: notebookLine });
   await shot("287-unrelated");
-  await newConversation();
+  await newConversation(rp, panel);
   const meeting = await turn(ASK_MEETING);
   const meetingLine = await lastLine();
   check("#287", "问那天的会议室：请求里有它，回答下点名「本轮提供的过往任务「已成功预订…」」", meeting.includes(DATED_DONE) && /^本轮提供的过往任务「已成功预订/.test(meetingLine?.text ?? "") && meetingLine?.count === 1, { line: meetingLine?.text ?? null, count: meetingLine?.count ?? null });
   await shot("287-related");
-  await newConversation();
+  await newConversation(rp, panel);
   const lastTime = await turn(ASK_LAST_TIME);
   const lastTimeLine = await lastLine();
   check("#287", "问「我上次订的那个是几点」：请求里有它，回答下点名「本轮提供的过往任务「已成功预订…」」", lastTime.includes(DATED_DONE) && /^本轮提供的过往任务「已成功预订/.test(lastTimeLine?.text ?? "") && lastTimeLine?.count === 1, { line: lastTimeLine?.text ?? null, count: lastTimeLine?.count ?? null });
   await shot("287-asked-past");
-  await newConversation();
+  await newConversation(rp, panel);
   const beforePaying = await turn(ASK_BEFORE_PAYING);
   const beforePayingLine = await lastLine();
   const beforePayingAnswered = await hasAnswer();
@@ -396,18 +377,18 @@ try {
 
   await seed(false, [{ id: "seed-browse", conversationId: "seed-browse", goal: BROWSE_GOAL, revisions: [], hosts: [SITE_A], outcome: "complete", summary: "已打开会员页。", done: BROWSE_DONE, unfinished: [], startedAt: NOW - 3_600_000, endedAt: NOW - 3_000_000 }]);
   await navigate(SITE_A);
-  await newConversation();
+  await newConversation(rp, panel);
   const openOther = await turn(ASK_OPEN_OTHER);
   const openOtherLine = await lastLine();
   const openOtherAnswered = await hasAnswer();
   check("site", "在 A 店说「打开视频网站」：有回答，请求里照常有「打开 A 店的会员页」，回答下不点名", openOtherAnswered && openOther.includes(BROWSE_GOAL) && openOtherLine === null, { answered: openOtherAnswered, sent: openOther.includes(BROWSE_GOAL), line: openOtherLine?.text ?? null });
   await shot("site-browsing-word");
-  await newConversation();
+  await newConversation(rp, panel);
   const openSame = await turn(ASK_OPEN_SAME);
   const openSameLine = await lastLine();
   check("site", "在 A 店说「打开会员页」：请求里有它，回答下点名「本轮提供的过往任务「打开了 A 店的会员页」」", openSame.includes(BROWSE_GOAL) && /^本轮提供的过往任务「打开了 A 店的会员/.test(openSameLine?.text ?? ""), { sent: openSame.includes(BROWSE_GOAL), line: openSameLine?.text ?? null });
   await shot("site-shared-object");
-  await newConversation();
+  await newConversation(rp, panel);
   const beforeSubmit = await turn(ASK_BEFORE_SUBMIT);
   const beforeSubmitLine = await lastLine();
   const beforeSubmitAnswered = await hasAnswer();
