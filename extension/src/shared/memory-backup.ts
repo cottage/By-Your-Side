@@ -71,7 +71,7 @@ export function backupFileName(installAt: number): string {
   return `${BACKUP_FOLDER}/记忆备份-${d.getFullYear()}${pad(d.getMonth() + 1)}${pad(d.getDate())}-${pad(d.getHours())}${pad(d.getMinutes())}${pad(d.getSeconds())}.json`;
 }
 
-function openDb(): Promise<IDBDatabase> {
+export function openMemoryDb(): Promise<IDBDatabase> {
   return new Promise((resolve, reject) => {
     const req = indexedDB.open(DB_NAME, 1);
 
@@ -89,7 +89,7 @@ function settle<T>(req: IDBRequest<T>): Promise<T> {
 }
 
 export async function readMemoryDocuments(): Promise<Record<string, string>> {
-  const db = await openDb();
+  const db = await openMemoryDb();
 
   try {
     const store = db.transaction(STORE).objectStore(STORE);
@@ -122,7 +122,7 @@ export function writeBrowseSetting(value: boolean): Promise<void> {
 type RestoreJournal = { documents: Record<string, string>; browsePresent: boolean; browseValue?: boolean };
 
 async function replaceMemoryDocuments(documents: Record<string, string>, journal: RestoreJournal | null, markDirty = false): Promise<void> {
-  const db = await openDb();
+  const db = await openMemoryDb();
   try {
     await new Promise<void>((resolve, reject) => {
       const tx = db.transaction(STORE, "readwrite", { durability: "strict" });
@@ -144,7 +144,7 @@ async function replaceMemoryDocuments(documents: Record<string, string>, journal
 }
 
 async function readRestoreJournal(): Promise<RestoreJournal | null> {
-  const db = await openDb();
+  const db = await openMemoryDb();
   try {
     const value: unknown = await settle(db.transaction(STORE).objectStore(STORE).get(MEMORY_RESTORE_JOURNAL));
     if (value === undefined) return null;
@@ -169,7 +169,7 @@ export async function recoverPendingMemoryRestore(): Promise<void> {
 }
 
 export async function markMemoryBackupDirty(): Promise<void> {
-  const db = await openDb();
+  const db = await openMemoryDb();
   try {
     await new Promise<void>((resolve, reject) => {
       const tx = db.transaction(STORE, "readwrite", { durability: "strict" });
@@ -182,13 +182,13 @@ export async function markMemoryBackupDirty(): Promise<void> {
 }
 
 export async function memoryBackupDirty(): Promise<string | null> {
-  const db = await openDb();
+  const db = await openMemoryDb();
   try { const value: unknown = await settle(db.transaction(STORE).objectStore(STORE).get(MEMORY_BACKUP_DIRTY)); return typeof value === "string" ? value : null; }
   finally { db.close(); }
 }
 
 export async function clearMemoryBackupDirty(expected: string): Promise<boolean> {
-  const db = await openDb();
+  const db = await openMemoryDb();
   try {
     return await new Promise<boolean>((resolve, reject) => {
       const tx = db.transaction(STORE, "readwrite", { durability: "strict" });

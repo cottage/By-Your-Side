@@ -3,7 +3,7 @@ import DOMPurify from "dompurify";
 import { isPopout, targetWindowId } from "./target-window.js";
 import { ChartColumn, createElement as icon, LayoutGrid, Table2 } from "lucide";
 import { parseSelectionTable, renderSelectionChart, type SelectionTable } from "../shared/table-chart.js";
-import { type Block, type Card, type CardField, type CardInput, type Cell, type RowSource, type PendingComponent, appStreamProgress, cardEvidence, cardFormulaAudit, cardSpans, evaluate, fillRefs, resolveProse, showFormula, showValue, splitAnswer } from "../../../shared/answer-cards.js";
+import { type Block, type Card, type CardField, type CardInput, type Cell, type RowSource, type PendingComponent, appStreamProgress, digest, cardEvidence, cardFormulaAudit, cardSpans, evaluate, fillRefs, resolveProse, showFormula, showValue, splitAnswer } from "../../../shared/answer-cards.js";
 import { keepOpenedImages } from "../shared/answer-html.js";
 import { captureCitationContext, clearFailure, noteFailure } from "./sonar-citations.js";
 import { isMiniAppsOn, MINI_APPS_KEY } from "../shared/mini-apps.js";
@@ -13,14 +13,6 @@ import { removeTool, saveTool, savedToolWith } from "./saved-tools.js";
 import { isPageElementSource, type PageElementSource } from "../../../shared/protocol.js";
 
 const esc = (s: string) => s.replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[c]!);
-
-function digest(s: string): string {
-  let h = 5381;
-
-  for (let i = 0; i < s.length; i += 1) h = (h * 33 + s.charCodeAt(i)) | 0;
-
-  return (h >>> 0).toString(36);
-}
 
 const keyed = (key: string, html: string) => html.replace(/^<(\w+)/, `<$1 data-gc-key="${key}" data-gc-sig="${digest(html)}"`);
 

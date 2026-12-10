@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-import { createHash } from "node:crypto";
+import { extensionIdFromKey } from "./acceptance/constants.mjs";
 import { readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -7,15 +7,6 @@ import { fileURLToPath } from "node:url";
 const repoRoot = join(dirname(fileURLToPath(import.meta.url)), "..");
 
 const CDP = `http://127.0.0.1:${process.env.CDP_PORT ?? 9222}`;
-
-function extensionIdFromKey(key) {
-  const der = Buffer.from(key, "base64");
-  const hash = createHash("sha256").update(der).digest();
-
-  return [...hash.subarray(0, 16)]
-    .map((b) => String.fromCharCode(97 + (b >> 4)) + String.fromCharCode(97 + (b & 15)))
-    .join("");
-}
 
 const manifest = JSON.parse(readFileSync(join(repoRoot, "extension/manifest.json"), "utf8"));
 

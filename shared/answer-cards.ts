@@ -203,7 +203,7 @@ function cardField(a: Attrs): CardField | undefined {
   return { id, label: visible(label), value: options?.length && !options.includes(value) ? "" : value, options: options?.length ? options : undefined, from: str(a.from), required: a.optional === undefined };
 }
 
-function digest(s: string): string {
+export function digest(s: string): string {
   let h = 5381;
 
   for (let i = 0; i < s.length; i += 1) h = (h * 33 + s.charCodeAt(i)) | 0;

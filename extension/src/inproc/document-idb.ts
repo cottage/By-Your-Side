@@ -1,21 +1,7 @@
 import { InProcessLock, type DocumentPersistence } from "@sideagent/agent/browser-core";
-import { MEMORY_BACKUP_DIRTY, MEMORY_CHANGED, MEMORY_RESTORE_JOURNAL, isBackupDocumentKey } from "../shared/memory-backup.js";
-
-const DB_NAME = "sideagent-memory";
+import { MEMORY_BACKUP_DIRTY, MEMORY_CHANGED, MEMORY_RESTORE_JOURNAL, isBackupDocumentKey, openMemoryDb } from "../shared/memory-backup.js";
 
 const STORE = "kv";
-
-function openDb(): Promise<IDBDatabase> {
-  return new Promise((resolve, reject) => {
-    const req = indexedDB.open(DB_NAME, 1);
-
-    req.onupgradeneeded = () => { if (!req.result.objectStoreNames.contains(STORE)) req.result.createObjectStore(STORE); };
-
-    req.onsuccess = () => resolve(req.result);
-
-    req.onerror = () => reject(req.error ?? new Error("记忆没能打开"));
-  });
-}
 
 function isStoredText(value: unknown): value is string {
   return typeof value === "string";
@@ -36,7 +22,7 @@ export class IdbDocument implements DocumentPersistence {
   constructor(private readonly key: string) {}
 
   private database(): Promise<IDBDatabase> {
-    IdbDocument.db ??= openDb().catch(error => { IdbDocument.db = null; throw error; });
+    IdbDocument.db ??= openMemoryDb().catch(error => { IdbDocument.db = null; throw error; });
 
     return IdbDocument.db;
   }
