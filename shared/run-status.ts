@@ -1,5 +1,3 @@
-export const LIVE_SHOW_MS = 1_000;
-
 export const LIVE_ESCALATE_MS = 10_000;
 
 export const RUN_META_MIN_STEPS = 2;

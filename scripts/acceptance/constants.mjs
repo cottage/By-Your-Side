@@ -101,10 +101,6 @@ export function loadFixtureHtml() {
   return readFileSync(fixturePath(), "utf8");
 }
 
-export function repoRootPath() {
-  return repoRoot;
-}
-
 export function recoveryChromeMain() {
   return [
     "找不到 local.yishu.chrome-main 的 ChromeMain 实例，或它没有可用的远程调试端口。",

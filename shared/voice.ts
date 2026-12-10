@@ -426,11 +426,6 @@ export function isUserDelivery(v: unknown): v is UserDelivery {
     && (d.hostNote === undefined || shortText(d.hostNote, USER_DELIVERY_HOST_NOTE_MAX));
 }
 
-export function isSpeakableDelivery(d: UserDelivery | null | undefined, runId?: string | null): d is UserDelivery {
-  return !!d && (d.kind === "finding" || d.kind === "reply") && d.status !== "played" && typeof d.text === "string" && d.text.trim().length > 0
-    && (runId === undefined || d.runId === runId);
-}
-
 export function isVoiceConversationContext(v: unknown): v is VoiceConversationContext {
   if (!v || typeof v !== "object") return false;
   const c = v as VoiceConversationContext;
@@ -440,10 +435,6 @@ export function isVoiceConversationContext(v: unknown): v is VoiceConversationCo
     && (c.latestResult === null || !!c.latestResult && id(c.latestResult.runId) && typeof c.latestResult.text === "string" && c.latestResult.text.length <= 6000
       && Number.isFinite(c.latestResult.observedAt) && c.latestResult.source === "assistant_output")
     && (c.latestDelivery === undefined || c.latestDelivery === null || isUserDelivery(c.latestDelivery));
-}
-
-export function executionEffectsFullyKnown(s: Pick<TaskProgressSnapshot, 'executionAuditComplete' | 'untrackedWritePending' | 'opaqueEffectRan'>): boolean {
-  return s.executionAuditComplete === true && s.untrackedWritePending !== true && s.opaqueEffectRan !== true;
 }
 
 export function isTaskProgressSnapshot(v: unknown): v is TaskProgressSnapshot {

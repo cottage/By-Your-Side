@@ -52,26 +52,6 @@ export function conversationRelativeTime(at: number, now: number): string {
   return conversationDayGroup(at, now);
 }
 
-export function conversationBackgroundLabel(c: Pick<ConversationSummary, 'state' | 'checkpoint'>): string {
-  if (c.checkpoint === 'unavailable') {
-    return '恢复失败，未执行';
-  }
-
-  if (c.checkpoint === 'interrupted') {
-    return '已中断，可继续';
-  }
-
-  if (c.state === 'running') {
-    return '正在运行';
-  }
-
-  if (c.state === 'user') {
-    return '现在归你';
-  }
-
-  return '另一个会话的任务结束了';
-}
-
 export function otherTaskCopy(count: number, title: string): { line: string; action: string } {
   const name = title.trim() || "未命名任务";
   return {

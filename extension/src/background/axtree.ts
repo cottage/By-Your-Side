@@ -808,13 +808,6 @@ interface ItemNote {
   text: string;
 }
 
-export function itemTexts(nodes: readonly AxNodeLite[], found: RepeatedItems, zeroSize: ReadonlyMap<number, boolean> = new Map()): Map<number, ItemNote> {
-  if (!found.byRef.size) return new Map();
-  const index = buildTreeIndex(nodes);
-
-  return computeItemTexts(index, createFastScanner(index, zeroSize), found);
-}
-
 function computeItemTexts(index: TreeIndex, scan: (itemIdx: number, skipIdx: number) => string | null, found: RepeatedItems): Map<number, ItemNote> {
   if (!found.byRef.size) return new Map();
   const { nodes, byId, parentIdx, tin, tout, tinToIdx, tinCount, hasCycleOrDag } = index;

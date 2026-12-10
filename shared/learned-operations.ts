@@ -130,19 +130,6 @@ export function sanitizeOperationSchema(schema: JsonSchema): JsonSchema {
   return result;
 }
 
-export function isLearnedOperationCandidate(value: unknown): value is LearnedOperationCandidate {
-  if (!isJsonObject(value)) return false;
-
-  return typeof value.name === "string" && value.name.trim().length > 0 && value.name.length <= 80
-    && typeof value.purpose === "string" && value.purpose.trim().length > 0 && value.purpose.length <= 240
-    && isJsonSchema(value.inputSchema, true)
-    && isJsonSchema(value.outputSchema)
-    && typeof value.code === "string" && value.code.trim().length > 0 && value.code.length <= 64_000
-    && isJsonObject(value.exampleInput)
-    && isJsonObject(value.validationInput)
-    && (value.validationExpect === "observed" || value.validationExpect === "empty");
-}
-
 function validImplementation(value: Record<string, unknown>): boolean {
   if (value.effect === "read") return typeof value.code === "string" && value.code.trim().length > 0 && value.code.length <= 64_000;
 

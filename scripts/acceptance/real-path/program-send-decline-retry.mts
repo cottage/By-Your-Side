@@ -29,8 +29,6 @@ const site = createServer(async (req, res) => {
 });
 await new Promise<void>(done => site.listen(0, "127.0.0.1", done));
 const sendPosts = () => posts.filter(p => p.path !== "/save").length;
-const saved = () => posts.filter(p => p.path === "/save").length;
-
 const js = (code: string) => ({ tool: { name: "browser_run", args: { label: "脚本", code: `return await browser.js({ code: ${JSON.stringify(code)} });` } } });
 const ASK = "用例 decline-retry：把消息发出去。";
 const DONE = JSON.stringify({ status: "done", remaining: "", correction: "" });

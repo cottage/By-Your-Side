@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { isProviderThrottle, isUntranslatedSentence, needsTranslation, restoreTranslationWhitespace, runPageTranslation, salvageTranslations, translateWithMemory, translationModelBlocks, type TranslateBatch } from "./page-translation.js";
-import type { TranslationBlock, TranslationCommand, TranslationReceipt, TranslationSegment } from "../../shared/page-translation.js";
+import type { TranslationBlock, TranslationCommand, TranslationReceipt } from "../../shared/page-translation.js";
 import { providerConcurrency } from "../../shared/model-capabilities.js";
 
 function makePage(blockCount: number) {

@@ -240,15 +240,6 @@ export const HOOK_EXPRESSION = `(() => {
   return { ok: true, already: false, team: typeof globalThis.__saTakeover === "function" };
 })()`;
 
-export async function normalizeServiceWorkerInspector(cdp, sessionId) {
-  for (const method of ["Runtime.runIfWaitingForDebugger", "Debugger.resume", "Debugger.disable", "Runtime.disable"]) {
-    try {
-      await cdp.send(method, {}, sessionId, 5_000);
-    } catch {
-    }
-  }
-}
-
 function scriptUrl(extensionId) {
   return `chrome-extension://${extensionId}/background.js`;
 }

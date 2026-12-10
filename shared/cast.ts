@@ -2,117 +2,52 @@ export const LEAD_COLOR = "#2d4a86";
 
 const LEAD_NAME = "By Your Side";
 
-type CastShape = "blob" | "pebble" | "squircle" | "capsule" | "hex" | "triangle";
-
-interface KenneyFace {
-  body: string;
-  face: string;
-}
-
 interface Person {
   key: "kim" | "mike" | "lalo" | "gus" | "kima" | "omar" | "bunk" | "lester";
   name: string;
-  crew: "bcs" | "wire";
   color: string;
-  shape: CastShape;
-  expr: number;
-  pool: number[];
-  mood: "idle" | "wait" | "play" | "work";
-  waitLine: string;
-  kenney?: KenneyFace;
-  kenneyWait?: KenneyFace;
 }
 
 const CAST: readonly Person[] = [
   {
     key: "kim",
     name: "Kim",
-    crew: "bcs",
     color: "#000000",
-    shape: "squircle",
-    expr: 0,
-    pool: [0, 8],
-    mood: "idle",
-    waitLine: "在对齐",
   },
   {
     key: "mike",
     name: "Mike",
-    crew: "bcs",
     color: "#9a6737",
-    shape: "pebble",
-    expr: 4,
-    pool: [4, 22],
-    mood: "wait",
-    waitLine: "还没到",
-    kenneyWait: { body: "yellow_body_circle.png", face: "face_b.png" },
   },
   {
     key: "lalo",
     name: "Lalo",
-    crew: "bcs",
     color: "#ff6a00",
-    shape: "blob",
-    expr: 2,
-    pool: [2, 11, 17],
-    mood: "play",
-    waitLine: "我先看看",
   },
   {
     key: "gus",
     name: "Gus",
-    crew: "bcs",
     color: "#000000",
-    shape: "hex",
-    expr: 14,
-    pool: [14, 0],
-    mood: "idle",
-    waitLine: "两边都在",
   },
   {
     key: "kima",
     name: "Kima",
-    crew: "wire",
     color: "#ff3347",
-    shape: "capsule",
-    expr: 7,
-    pool: [7, 16, 10],
-    mood: "work",
-    waitLine: "上手了",
   },
   {
     key: "omar",
     name: "Omar",
-    crew: "wire",
     color: "#8656f6",
-    shape: "triangle",
-    expr: 0,
-    pool: [0, 8],
-    mood: "idle",
-    waitLine: "来了",
-    kenney: { body: "purple_body_rhombus.png", face: "face_h.png" },
   },
   {
     key: "bunk",
     name: "Bunk",
-    crew: "wire",
     color: "#9a6737",
-    shape: "pebble",
-    expr: 11,
-    pool: [11, 2],
-    mood: "idle",
-    waitLine: "成了",
   },
   {
     key: "lester",
     name: "Lester",
-    crew: "wire",
     color: "#ff9800",
-    shape: "squircle",
-    expr: 8,
-    pool: [8, 16, 5],
-    mood: "idle",
-    waitLine: "拼上了",
   },
 ];
 

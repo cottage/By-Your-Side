@@ -1,4 +1,4 @@
-import { FILE_READ_MAX_BYTES, type FileFormat } from "../../../../shared/protocol.js";
+import type { FileFormat } from "../../../../shared/protocol.js";
 
 const TEXT_EXTENSIONS = new Set([
   "txt", "md", "markdown", "rst", "log", "json", "jsonl", "ndjson", "xml", "yaml", "yml", "toml", "ini", "cfg", "conf", "env",

@@ -2208,7 +2208,7 @@ return receipt;
       return;
     }
     if (await this.preprocessControlMessage(id, entry, message)) return;
-    if (await this.handleTaskServiceMessage(id, entry, message)) return;
+    if (await this.handleTaskServiceMessage(id, message)) return;
     if (await this.handleStoreClientMessage(id, entry, message)) return;
     await this.handleRuntimeTurnMessage(id, entry, message);
   }
@@ -2471,7 +2471,7 @@ return true;}
     this.emitReceipt(receipt);
   }
 
-  private async handleTaskServiceMessage(id: string, entry: ConversationEntry, message: ClientMessage): Promise<boolean> {
+  private async handleTaskServiceMessage(id: string, message: ClientMessage): Promise<boolean> {
     if (message.type === 'task_action') {
       const request=message.request;
 

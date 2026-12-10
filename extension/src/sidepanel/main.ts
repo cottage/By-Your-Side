@@ -38,7 +38,6 @@ import {
   describeTool,
   actionCardLabel,
   historyEventTime,
-  recordedDuration,
   finishedRunTitle,
   skillStepText,
   spokenDuration,
@@ -53,7 +52,6 @@ import {
   isLiveViewportPinned,
   liveViewportOverflows } from "./steps.js";
 import { isStepName, type StepDetail } from "../../../shared/tool-event-for-ui.js";
-import { LEAD_COLOR, displayColor, displayNameFor } from "../../../shared/cast.js";
 import { ArtifactCards } from "./artifact-card.js";
 import { mountErrorCards, type KeyTarget, type KeyTestResult } from "./error-card.js";
 import { describeModelError, plainError } from "../../../shared/user-facing.js";
@@ -2724,8 +2722,6 @@ function stopLiveSeconds(run: RunHost): void {
   run.timer = 0;
 }
 
-const WAIT_STALE_MS = 15_000;
-const WAIT_STALE_TITLE = "还没有回音";
 const THINKING_TITLE = "正在：思考";
 
 function startLiveSeconds(run: RunHost, from = Date.now()): void {
@@ -3485,10 +3481,6 @@ function cardTurn(root: HTMLElement): boolean {
   return !!node?.classList.contains("card-turn");
 }
 
-function stepsContainer(): HTMLElement {
-  return currentRun?.body ?? messagesEl;
-}
-
 function closeBlocks(): void {
   if (currentAssistant) {
     const answer = currentAssistant;
@@ -3556,7 +3548,7 @@ function quietRunForProse(): void {
 }
 
 function appendLeadAnswer(delta: string): void {
-  const run = ensureRun();
+  ensureRun();
 
   if (leadAnswer?.phase === "closed") foldLeadAnswer();
 

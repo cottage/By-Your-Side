@@ -337,10 +337,6 @@ export const HELD_TEXT: Record<HeldReason, string> = {
   guide_timeout: "2 分钟没点，这一步先放着",
 };
 
-export function recordedDuration(start: number, end: number): string | null {
-  return Number.isFinite(start) && Number.isFinite(end) && end >= start ? formatDuration(end - start) : null;
-}
-
 const LIVE_VIEWPORT_SLOP_PX = 12;
 
 export function isLiveViewportPinned(scrollTop: number, scrollHeight: number, clientHeight: number, slop = LIVE_VIEWPORT_SLOP_PX): boolean {

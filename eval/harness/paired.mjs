@@ -65,8 +65,6 @@ for (const s of series.filter((x) => x.arm === BASE || x.arm === CAND)) {
 }
 
 const median = (xs) => { const v = xs.filter((x) => x != null && !Number.isNaN(x)).sort((p, q) => p - q); return v.length ? (v.length % 2 ? v[(v.length - 1) / 2] : (v[v.length / 2 - 1] + v[v.length / 2]) / 2) : null; };
-const mean = (xs) => xs.length ? xs.reduce((a, b) => a + b, 0) / xs.length : null;
-
 function mcnemar(b, c) {
   const n = b + c;
 

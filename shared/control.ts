@@ -5,10 +5,8 @@ import {
   type AgentRunState,
   type PageContext,
   type TeamMemberHandback,
-  type TeamMemberPhase,
   type TeamMemberRole,
   type TeamMemberView,
-  type TeamPhase,
   type TeamView,
   type ToolName,
 } from "./protocol.js";

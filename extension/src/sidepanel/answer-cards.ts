@@ -394,7 +394,7 @@ function diagramStart(source: string): number {
 
 const diagramKind = (source: string) => /^[A-Za-z-]+/.exec(source.slice(diagramStart(source)))?.[0] ?? "";
 
-function withMermaidDiagrams(prose: string, renderProse: (markdown: string) => string, sources?: AnswerSourceMap): string {
+function withMermaidDiagrams(prose: string, renderProse: (markdown: string) => string): string {
   const blocks: string[] = [];
   const marked = prose.replace(MERMAID_FENCE, (fence: string, source: string) => {
     if (!DRAWABLE.has(diagramKind(source))) return fence;

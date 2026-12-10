@@ -1,6 +1,6 @@
 import { execFileSync, spawn, spawnSync } from "node:child_process";
 import { createHash, generateKeyPairSync } from "node:crypto";
-import { createReadStream, existsSync, readdirSync, statSync } from "node:fs";
+import { existsSync, readdirSync } from "node:fs";
 import { cp, mkdir, mkdtemp, readFile, readdir, stat, writeFile, unlink } from "node:fs/promises";
 import { homedir, tmpdir } from "node:os";
 import { join, relative, resolve } from "node:path";
@@ -13,13 +13,7 @@ import "../runs-ledger.mjs";
 
 export const REPO = resolve(fileURLToPath(new URL(".", import.meta.url)), "../../..");
 
-export const DAILY_DATA_DIR = join(homedir(), ".sideagent");
-
 export type TargetInfo = { targetId: string; type: string; url: string; title: string };
-
-type FileStamp = { size: number; mtimeMs: number };
-
-export type DirSnapshot = Map<string, FileStamp>;
 
 export type Json = string | number | boolean | null | undefined | readonly Json[] | { readonly [key: string]: Json };
 
@@ -643,108 +637,6 @@ export async function launchRealPath({ microphoneWav, chromeArgs = [], headed = 
   };
 
   return result;
-}
-
-const isCredentialFile = (name: string) => /\.(key|env)$/.test(name);
-
-export async function snapshotDir(root: string): Promise<DirSnapshot> {
-  const snapshot: DirSnapshot = new Map();
-
-  const walk = async (dir: string): Promise<void> => {
-    const entries = await readdir(dir, { withFileTypes: true }).catch(() => []);
-
-    for (const entry of entries) {
-      const full = join(dir, entry.name);
-
-      if (entry.isDirectory()) await walk(full);
-      else if (entry.isFile() && !isCredentialFile(entry.name)) {
-        const s = await stat(full).catch(() => null);
-
-        if (s) snapshot.set(relative(root, full), { size: s.size, mtimeMs: s.mtimeMs });
-      }
-    }
-  };
-
-  await walk(root);
-
-  return snapshot;
-}
-
-export function changedFiles(before: DirSnapshot, after: DirSnapshot): string[] {
-  return [...after].flatMap(([path, now]) => {
-    const was = before.get(path);
-
-    return !was || was.size !== now.size || was.mtimeMs !== now.mtimeMs ? [path] : [];
-  });
-}
-
-export async function filesContaining(root: string, paths: Iterable<string>, needle: string) {
-  const token = Buffer.from(needle, "utf8");
-  const hits: string[] = [];
-  const unreadable: string[] = [];
-
-  for (const path of paths) {
-    const full = join(root, path);
-
-    if (!existsSync(full)) continue;
-    const found = await streamIncludes(full, token).catch(() => null);
-
-    if (found === null) unreadable.push(path);
-    else if (found) hits.push(path);
-  }
-
-  return { hits, unreadable };
-}
-
-async function streamIncludes(file: string, token: Buffer): Promise<boolean> {
-  let carry = Buffer.alloc(0);
-
-  for await (const chunk of createReadStream(file, { highWaterMark: 4 * 1024 * 1024 })) {
-    const window = Buffer.concat([carry, chunk as Buffer]);
-
-    if (window.includes(token)) return true;
-    carry = window.subarray(Math.max(0, window.length - token.length + 1));
-  }
-
-  return false;
-}
-
-export async function modelReplies(dataDir: string): Promise<Array<{ provider: string; model: string; stopReason: string }>> {
-  const files = [...(await snapshotDir(dataDir)).keys()].filter((file) => file.startsWith("conversations/") && file.endsWith(".jsonl"));
-  const replies: Array<{ provider: string; model: string; stopReason: string }> = [];
-
-  for (const file of files) {
-    for (const line of (await readFile(join(dataDir, file), "utf8")).split("\n")) {
-      if (!line.trim()) continue;
-      const message = JSON.parse(line).message;
-
-      if (message?.role === "assistant") replies.push({ provider: String(message.provider), model: String(message.model), stopReason: String(message.stopReason) });
-    }
-  }
-
-  return replies;
-}
-
-export async function sha256File(path: string): Promise<string | null> {
-  const content = await readFile(path).catch(() => null);
-
-  return content ? createHash("sha256").update(content).digest("hex") : null;
-}
-
-export function listenerPids(port: number): number[] {
-  try {
-    return execFileSync("lsof", ["-nP", `-iTCP:${port}`, "-sTCP:LISTEN", "-t"], { encoding: "utf8" }).split(/\s+/).filter(Boolean).map(Number);
-  } catch {
-    return [];
-  }
-}
-
-export function shadowedSources(): Array<{ file: string; sourceNewer: boolean }> {
-  const untracked = execFileSync("git", ["ls-files", "--others", "--exclude-standard", "--", "shared", "extension/src"], { cwd: REPO, encoding: "utf8" });
-
-  return untracked.split("\n")
-    .filter((file) => file.endsWith(".js") && existsSync(join(REPO, file.replace(/\.js$/, ".ts"))))
-    .map((file) => ({ file, sourceNewer: statSync(join(REPO, file.replace(/\.js$/, ".ts"))).mtimeMs > statSync(join(REPO, file)).mtimeMs }));
 }
 
 type ScreencastFrame = { sessionId?: string; params: { data: string; sessionId: number; metadata: { timestamp?: number } } };

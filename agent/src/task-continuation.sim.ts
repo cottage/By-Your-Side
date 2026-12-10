@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { TaskContinuationObserver } from './task-continuation.js';
-import type { TaskContinuation, WaitCondition } from '../../shared/task-continuation.js';
+import type { WaitCondition } from '../../shared/task-continuation.js';
 import type { TaskProgressSnapshot } from '../../shared/voice.js';
 import { decideTaskNextStep } from '../../shared/task-next-step.js';
 

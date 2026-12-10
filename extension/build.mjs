@@ -191,10 +191,7 @@ await cp(path.join(root, "assets/fonts"), path.join(dist, "fonts"), { recursive:
 
 await mkdir(path.join(dist, "ort"), { recursive: true });
 for (const file of [
-  "ort-wasm-simd-threaded.mjs", "ort-wasm-simd-threaded.wasm",
   "ort-wasm-simd-threaded.asyncify.mjs", "ort-wasm-simd-threaded.asyncify.wasm",
-  "ort-wasm-simd-threaded.jspi.mjs", "ort-wasm-simd-threaded.jspi.wasm",
-  "ort-wasm-simd-threaded.jsep.mjs", "ort-wasm-simd-threaded.jsep.wasm",
 ]) {
   await copyFile(path.join(root, "../node_modules/onnxruntime-web/dist", file), path.join(dist, "ort", file));
 }
