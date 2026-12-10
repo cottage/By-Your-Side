@@ -10,12 +10,17 @@ const OLD = "用简短、平实的措辞。";
 const NEW = "改用第一人称，保留引号和换行。";
 try {
   for (const c of [
-    {name:"persona", nav:"voice", key:"voice_persona", list:"#persona-list", text:"#persona-text", save:"#persona-save", status:"#persona-status", blur:true},
+    {name:"persona", nav:"labs", key:"voice_persona", list:"#persona-list", text:"#persona-text", save:"#persona-save", status:"#persona-status", blur:true},
     {name:"translation", nav:"web", key:"translation_style", list:"#translation-style-list", text:"#translation-style-text", save:"#translation-style-save", status:"#translation-status", blur:false},
   ]) {
     const { targetId } = await rp.cdp.send("Target.createTarget", { url: `chrome-extension://${rp.extensionId}/settings.html#${c.nav}` });
     const page = await rp.attach(targetId);
     try {
+      if (c.name === "persona") {
+        const toggle = 'label:has(#lab-voice-chat)';
+        await until(async () => await rp.evaluate(page, `document.querySelector('${toggle}')?.checkVisibility() || false`), 15000, "语音对话开关可见");
+        await rp.click(page, toggle);
+      }
       await until(async()=>await rp.evaluate(page,`document.querySelector(${JSON.stringify(c.list)})?.lastElementChild?.querySelector("button")?.checkVisibility() || false`),15000,"设置项可见");
       await rp.evaluate(page,`(() => {
         const key=${JSON.stringify(c.key)};
