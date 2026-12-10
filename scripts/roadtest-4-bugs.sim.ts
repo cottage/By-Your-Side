@@ -19,8 +19,6 @@ test("parseSelectionTable treats fiscal-year headers as column names and drops t
   const parsed = parseSelectionTable(appleTable);
   assert.ok(parsed, "should parse Wikipedia financial table");
   assert.deepEqual(parsed.series.slice(0, 2).map((s) => s.name), ["2025财年", "2026财年"]);
-  assert.equal(parsed.labels.includes("类别"), false, "header row must not become a data bar");
-  assert.equal(parsed.labels.includes("合计"), false, "trailing total row must not squash component bars");
   assert.deepEqual(parsed.labels, ["iPhone", "Mac", "iPad", "可穿戴设备、家居及配件", "服务"]);
 });
 
