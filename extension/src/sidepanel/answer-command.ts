@@ -13,6 +13,7 @@ interface AnswerCommand {
 
 export function mountAnswerCommand(opts: {
   inputEl: HTMLTextAreaElement;
+  enterActsOnAnswer: () => boolean;
   latestAnswer: () => HTMLElement | null;
   saveSkill: (text: string) => void;
   continueInNew: (text: string) => void;
@@ -172,7 +173,7 @@ export function mountAnswerCommand(opts: {
     (e.metaKey || e.ctrlKey) && e.shiftKey && !e.altKey && e.key.toLowerCase() === "k";
 
   function handleKeydown(e: KeyboardEvent): boolean {
-    if (e.isComposing || e.defaultPrevented) return false;
+    if (e.isComposing || e.keyCode === 229 || e.defaultPrevented) return false;
     if (isCommandChord(e)) {
       e.preventDefault();
       e.stopPropagation();
@@ -181,7 +182,7 @@ export function mountAnswerCommand(opts: {
       return true;
     }
     if (isOpen() && document.activeElement === search) return handleListKey(e);
-    if (e.key === "Enter" && !e.shiftKey && !opts.inputEl.value.trim() && document.activeElement === opts.inputEl) {
+    if (e.key === "Enter" && !e.shiftKey && opts.enterActsOnAnswer() && !opts.inputEl.value.trim() && document.activeElement === opts.inputEl) {
       const latest = opts.latestAnswer();
       if (latest && !isOpen()) {
         e.preventDefault();
@@ -196,7 +197,7 @@ export function mountAnswerCommand(opts: {
     const latest = opts.latestAnswer();
     const hint = latest?.querySelector<HTMLElement>(".answer-enter-hint");
     if (!hint) return;
-    const show = !opts.inputEl.value.trim() && document.hasFocus();
+    const show = opts.enterActsOnAnswer() && !opts.inputEl.value.trim() && document.hasFocus();
     hint.hidden = !show;
   };
 
