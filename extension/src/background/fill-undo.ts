@@ -505,6 +505,13 @@ export function watchFillUndo(conversationId: string, onView: (view: FillUndoVie
   watchers.set(conversationId, onView);
 }
 
+export function unwatchFillUndo(conversationId: string): void {
+  watchers.delete(conversationId);
+  ledgers.delete(conversationId);
+  writeHistory.delete(conversationId);
+  runs.delete(conversationId);
+}
+
 export const fillUndoView = viewOf;
 
 export function resetFillUndo(conversationId: string): void {

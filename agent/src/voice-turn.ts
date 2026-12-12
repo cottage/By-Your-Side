@@ -105,6 +105,10 @@ export class VoiceTurnGate {
     turn.held.clear();
     turn.heldDeliveries.clear();
   }
+  clear(): void {
+    this.turns.clear();
+    this.order.length = 0;
+  }
 
   private abandon(turnId: string, phase: VoiceTurnPhase): ReleasedVoiceOutput {
     const turn = this.turns.get(turnId);

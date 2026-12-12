@@ -50,4 +50,10 @@ export class ReadingRequests {
 
     if (run?.requestId === requestId) run.abort.abort();
   }
+  clear(): void {
+    const runs = [...this.active.values()];
+    this.active.clear();
+
+    for (const run of runs) run.abort.abort();
+  }
 }

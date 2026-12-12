@@ -78,7 +78,7 @@ import { ASK_MENU_ID, ASK_STORE, EXPLAIN_PROMPT, TEACH_MENU_ID, TEACH_PAGE_DRAFT
 import { workerTabControl } from "./worker-tab-control.js";
 import { installConnector } from "./connector.js";
 import { attachAntigravityHost } from "./antigravity.js";
-import { fillUndoView, noteFillUndoRun, resetFillUndo, restoreFills, watchFillUndo } from "./fill-undo.js";
+import { fillUndoView, noteFillUndoRun, resetFillUndo, restoreFills, unwatchFillUndo, watchFillUndo } from "./fill-undo.js";
 import {
   clearCursorStatus,
   clearAmbientCursorStatus,
@@ -273,6 +273,26 @@ const HISTORY_PRUNE_DELAY_MS = 5_000;
 
 const CLEAR_CHAT_TIMEOUT_MS = 6_000;
 
+async function cleanHistoryArea(area: chrome.storage.StorageArea): Promise<void> {
+  const stored = await area.get(null);
+  const cleaned: Record<string, unknown> = {};
+
+  for (const [key, value] of Object.entries(stored)) {
+    if (!key.startsWith(HISTORY_PREFIX)) continue;
+    const next = cleanStoredHistory(value);
+
+    if (JSON.stringify(next) !== JSON.stringify(value)) cleaned[key] = next;
+  }
+
+  if (Object.keys(cleaned).length) await area.set(cleaned);
+}
+
+const historyAreaCleaned = Promise.all([cleanHistoryArea(chrome.storage.local), cleanHistoryArea(chrome.storage.session)]).catch(error => {
+  console.error("[sideagent] 旧历史清理失败", error);
+});
+
+const tabPrewarm = new TabSkeletonCache((tabId, max) => pageText({ tabId, max }).catch(() => null));
+
 const pendingClearChat = new Map<string, (msg: Extract<ServerMessage, { type: "conversations_cleared" }>) => void>();
 
 const skillPackages = installSkillPackages({ conversationForWindow, send: message => transport.sendClientMessage(message) });
@@ -412,29 +432,22 @@ function controller(id: string) {
 
  if (helloSnapshot) { const instance = c; void c.ready.then(() => instance.callbacks.onServerMessage(helloSnapshot!)); }
 
- for (const port of connectedPanels) c.attachPanel(port); }
+ for (const port of connectedPanels) {
+   if (panelConversation(port) === id) {
+     const instance = c;
+     void instance.ready.then(() => { if (connectedPanels.has(port) && panelConversation(port) === id) instance.syncPanel(port); });
+   }
+ } }
 
  return c;
 }
 
-chrome.runtime.onConnect.addListener(port => {
- if (attachAntigravityHost(port)) return;
- if (port.name !== PANEL_PORT_NAME || port.sender?.id !== chrome.runtime.id || !isPanelUrl(port.sender?.url)) return;
- voiceRelay.attach(port);
- connectedPanels.add(port);
- edgePill.panel(true);
+function routePanelPortMessage(port: chrome.runtime.Port, raw: unknown): void {
+  if (!raw || typeof raw !== "object") return;
+  const msg = raw as PanelToBg;
 
- for (const c of controllers.values()) c.attachPanel(port);
-
- port.onDisconnect.addListener(() => { connectedPanels.delete(port); panelSelection.delete(port); panelWindow.delete(port);
-
-   for (const [requestId, requester] of panelCreations) if (requester === port) panelCreations.delete(requestId);
-
-   if (focusedPanel === port) { focusedPanel = undefined; const next = [...connectedPanels].at(-1); if (next) focusPanel(next); }
-
-   if (!connectedPanels.size) { marginalia.stopAll(); edgePill.panel(false); } });
- port.onMessage.addListener((msg: PanelToBg) => {
-  if (!msg || typeof msg !== "object") return;
+  if (typeof msg.kind !== "string") return;
+  const selectedAtReceipt = panelConversation(port);
 
   if (msg.kind === "select_conversation" && validConversationId(msg.conversationId)) selectInPanel(port, msg.conversationId);
 
@@ -448,10 +461,41 @@ chrome.runtime.onConnect.addListener(port => {
 
   if (msg.kind === "select_conversation") broadcastConversations();
 
-  if (msg.kind === "sync") { broadcastConversations(); transport.sendClientMessage({type:"conversation_list"}); }
+  if (msg.kind === "sync") { broadcastConversations(); transport.sendClientMessage({ type: "conversation_list" }); }
 
-  if (msg.kind === "ping") port.postMessage({ kind: "pong" } satisfies BgToPanel);
- });
+  if (msg.kind === "ping") { port.postMessage({ kind: "pong" } satisfies BgToPanel); return; }
+
+  if (msg.kind === "select_conversation" || msg.kind === "panel_window") return;
+
+  if (msg.kind === "client" && msg.msg?.type === "voice") return;
+  const requested = msg.kind === "client" ? msg.msg?.conversationId : "conversationId" in msg ? msg.conversationId : undefined;
+  const targetId = validConversationId(requested) ? requested : selectedAtReceipt;
+  const target = targetId === "default" ? controller("default") : controllers.get(targetId);
+
+  if (!target) return;
+  void target.ready.then(() => target.handlePanelMessage(port, msg));
+}
+
+chrome.runtime.onConnect.addListener(port => {
+ if (attachAntigravityHost(port)) return;
+ if (port.name !== PANEL_PORT_NAME || port.sender?.id !== chrome.runtime.id || !isPanelUrl(port.sender?.url)) return;
+ voiceRelay.attach(port);
+ connectedPanels.add(port);
+ edgePill.panel(true);
+ void chrome.tabs.query({ currentWindow: true }).then((tabs) => tabPrewarm.prewarmWindow(tabs)).catch(() => {});
+
+ const initialId = panelConversation(port);
+ const initial = controllers.get(initialId);
+ if (initial) void initial.ready.then(() => { if (connectedPanels.has(port) && panelConversation(port) === initialId) initial.syncPanel(port); });
+
+ port.onDisconnect.addListener(() => { connectedPanels.delete(port); panelSelection.delete(port); panelWindow.delete(port);
+
+   for (const [requestId, requester] of panelCreations) if (requester === port) panelCreations.delete(requestId);
+
+   if (focusedPanel === port) { focusedPanel = undefined; const next = [...connectedPanels].at(-1); if (next) focusPanel(next); }
+
+   if (!connectedPanels.size) { marginalia.stopAll(); edgePill.panel(false); } });
+ port.onMessage.addListener((raw: unknown) => { routePanelPortMessage(port, raw); });
 });
 
 registerToolPage(sender => sender.id === chrome.runtime.id && isPanelUrl(sender.url));
@@ -569,8 +613,155 @@ async function translateTab(tab: { id?: number; title?: string; url?: string; wi
 }
 
 chrome.commands?.onCommand.addListener((command) => {
- if (command !== "translate-page") return;
- void activeTargetTabs().then(([tab]) => { if (tab) void translateTab(tab); });
+ if (command === "translate-page") {
+  void activeTargetTabs().then(([tab]) => { if (tab) void translateTab(tab); });
+
+  return;
+ }
+
+ if (command === "ask-selection") {
+  void activeTargetTabs().then((tabs) => {
+   const tab = tabs[0];
+
+   if (!tab?.id) return;
+   void chrome.tabs.sendMessage(tab.id, { type: "ask-hotkey" }).catch(() => {});
+  });
+ }
+});
+
+function ensureAskMenu(): void {
+ if (!chrome.contextMenus?.removeAll) return;
+ chrome.contextMenus.removeAll(() => {
+  chrome.contextMenus.create({
+   id: ASK_MENU_ID,
+   title: "问 By Your Side",
+   contexts: ["selection"],
+  });
+  chrome.contextMenus.create({
+   id: TEACH_MENU_ID,
+   title: "教我怎么操作这一页",
+   contexts: ["page", "selection"],
+  });
+ });
+}
+
+ensureAskMenu();
+void chrome.sidePanel.setPanelBehavior({ openPanelOnActionClick: true }).catch(() => {});
+installQuietTabs();
+
+chrome.contextMenus?.onClicked.addListener((info, tab) => {
+ if (!tab?.id) return;
+ const tabId = tab.id;
+ const target = controller(conversationForWindow(tab.windowId, true));
+
+ if (info.menuItemId === TEACH_MENU_ID) {
+  const selected = clipSelection(String(info.selectionText ?? ""));
+  const ask: PendingAsk = {
+   text: selected ?? (tab.title || tab.url || "当前网页"),
+   draft: selected ? TEACH_SELECTION_DRAFT : TEACH_PAGE_DRAFT,
+   tabId,
+   title: tab.title ?? "",
+   url: tab.url ?? "",
+  };
+
+  void chrome.sidePanel.open({ tabId }).catch(() => {});
+  void target.deliverAsk(ask);
+
+  return;
+ }
+
+ if (info.menuItemId !== ASK_MENU_ID) return;
+ const text = clipSelection(String(info.selectionText ?? ""));
+
+ if (!text) return;
+
+ const ask: PendingAsk = {
+  text,
+  tabId,
+  title: tab.title ?? "",
+  url: tab.url ?? "",
+ };
+
+ void chrome.tabs.sendMessage(tabId, { type: "ask-open", text }).catch(() => {
+  void chrome.sidePanel.open({ tabId }).catch(() => {});
+  void target.deliverAsk(ask);
+ });
+});
+
+chrome.tabs.onRemoved.addListener((tabId) => {
+ tabPrewarm.invalidate(tabId);
+});
+
+chrome.tabs.onUpdated.addListener((tabId, changeInfo) => {
+ if (changeInfo.url || changeInfo.status === "loading") {
+  tabPrewarm.invalidate(tabId);
+ }
+
+ for (const c of controllers.values()) c.restoreControlBannerOnUpdate(tabId, changeInfo);
+});
+
+chrome.tabs.onActivated.addListener((info) => {
+ for (const c of controllers.values()) c.restoreControlBannerOnActivate(info.tabId);
+});
+
+chrome.runtime.onMessage.addListener((raw: unknown, sender, sendResponse) => {
+ if (!raw || typeof raw !== "object") return;
+ const msg = raw as { type?: unknown; action?: unknown; text?: unknown; draft?: unknown };
+
+ if (msg.type === "ASK_SELECTION_TO_PANEL") {
+  if (!sender.tab?.id || sender.frameId !== 0 || typeof msg.text !== "string") return;
+  const text = clipSelection(msg.text);
+
+  if (!text) {
+   sendResponse({ ok: false, error: "先选中一段文字。" });
+
+   return;
+  }
+
+  const target = controller(conversationForWindow(sender.tab.windowId, true));
+  const draft = typeof msg.draft === "string" && msg.draft.trim() ? msg.draft.trim().slice(0, 200) : undefined;
+  const opened = chrome.sidePanel.open({ tabId: sender.tab.id });
+  void opened.then(() => target.deliverAsk({ text, ...(draft ? { draft } : {}), tabId: sender.tab!.id!, title: sender.tab!.title ?? "", url: sender.url ?? sender.tab!.url ?? "" }))
+   .then(() => sendResponse({ ok: true }), () => sendResponse({ ok: false, error: "未能转入侧栏，请重试。" }));
+
+  return true;
+ }
+
+ if (msg.type === "sidepanel_capture_tab") {
+  void (async () => {
+   try {
+    const tabs = await activeTargetTabs();
+    const tab = tabs[0] ?? (await chrome.tabs.query({ active: true, currentWindow: true })).find(t => !isPanelUrl(t.url));
+
+    if (!tab?.id || tab.windowId == null) {
+     sendResponse({ ok: false, error: "未找到当前激活的标签页" });
+
+     return;
+    }
+
+    const dataUrl = await chrome.tabs.captureVisibleTab(tab.windowId, { format: "png" });
+    sendResponse({
+     ok: true,
+     dataUrl,
+     title: tab.title ?? "页面截图",
+     url: tab.url ?? "",
+    });
+   } catch (err) {
+    sendResponse({ ok: false, error: err instanceof Error ? err.message : String(err) });
+   }
+  })();
+
+  return true;
+ }
+
+ if (msg.type === "handback_click") return;
+
+ if (msg.type !== "mark_action" || !isMarkActionId(msg.action)) return;
+ const action = msg.action;
+ const target = controller(conversationForWindow(sender.tab?.windowId, true));
+ void target.runMarkAction(action).then(() => sendResponse({ ok: true }));
+
+ return true;
 });
 
 chrome.runtime.onMessage.addListener((raw: unknown, sender, sendResponse) => {
@@ -791,12 +982,6 @@ async function clearAllChatHistory(): Promise<void> {
  }
 
  const reply = await updateHostHistory();
-
- for (const c of controllers.values()) c.clearHistory();
- await navigator.locks.request(DRAFT_GENERATION, async () => {
-  await chrome.storage.session.set({ [DRAFT_GENERATION]: crypto.randomUUID() });
-  await clearStoredChatKeys();
- });
  clearConversationTitles();
  selectedConversationId = "default";
  setVisibleConversationId("default");
@@ -806,6 +991,19 @@ async function clearAllChatHistory(): Promise<void> {
  conversationSummaries = reply?.conversations?.length
   ? reply.conversations
   : [{ id: "default", title: "新会话", mode: "act", state: "idle", createdAt: now, updatedAt: now }];
+
+ for (const [id, c] of controllers) {
+  if (id === "default") c.clearHistory();
+  else {
+   c.dispose();
+   unwatchFillUndo(id);
+   controllers.delete(id);
+  }
+ }
+ await navigator.locks.request(DRAFT_GENERATION, async () => {
+  await chrome.storage.session.set({ [DRAFT_GENERATION]: crypto.randomUUID() });
+  await clearStoredChatKeys();
+ });
  controller("default").clearHistory();
 
  for (const port of connectedPanels) {
@@ -1004,42 +1202,33 @@ async function getWorkingTabMap() {
  return Object.fromEntries(Object.entries(map).filter(([k]) => parseExecutionKey(k).conversationId === conversationId).map(([k,v]) => [parseExecutionKey(k).sessionId,v]));
 }
 
-const panels = new Set<chrome.runtime.Port>();
 const panelHistory = new PanelHistory();
 const goneRetries = new Map<string, number>();
 const historyKey = `${HISTORY_PREFIX}${conversationId}`;
 
-async function cleanHistoryArea(area: chrome.storage.StorageArea): Promise<void> {
- const stored = await area.get(null);
- const cleaned: Record<string, unknown> = {};
-
- for (const [key, value] of Object.entries(stored)) {
-  if (!key.startsWith(HISTORY_PREFIX)) continue;
-  const next = cleanStoredHistory(value);
-
-  if (JSON.stringify(next) !== JSON.stringify(value)) cleaned[key] = next;
- }
-
- if (Object.keys(cleaned).length) await area.set(cleaned);
-}
-
-const historyReady = Promise.all([cleanHistoryArea(chrome.storage.local), cleanHistoryArea(chrome.storage.session)]).catch(error => { console.error("[sideagent] 旧历史清理失败", error); }).then(() => chrome.storage.local.get(historyKey)).then(async got => {
+const historyReady = historyAreaCleaned.then(() => chrome.storage.local.get(historyKey)).then(async got => {
  panelHistory.restore(got[historyKey] ?? (await chrome.storage.session.get(historyKey))[historyKey]);
 }).catch(() => {});
 
 let historyFlushTimer: ReturnType<typeof setTimeout> | undefined;
+let disposed = false;
 
 function hasPersistableHistory(): boolean {
- return panelHistory.since().some(entry => !(entry.item.kind === "server" && entry.item.msg.type === "status"));
+ return panelHistory.since().some(({ item }) => !(
+  item.kind === "server"
+  && (item.msg.type === "status" || (item.msg.type === "agent_event" && item.msg.event.kind === "thinking_level"))
+ ));
 }
 
 function flushHistory() {
+ if (disposed) return;
  void saveHistory().catch(error => console.error("[sideagent] 面板历史落盘失败", error));
 }
 
 async function saveHistory() {
  if (historyFlushTimer) clearTimeout(historyFlushTimer);
  historyFlushTimer = undefined;
+ if (disposed) return;
 
  const deletedDeliveryIds = panelHistory.deletedDeliveries();
 
@@ -1095,6 +1284,11 @@ function clearHistory(): void {
  activityBySession.clear();
  noteRunSettle(conversationId, { busy: false, checking: false });
  void chrome.storage.session.remove(CONTROL_STORE).catch(() => {});
+}
+
+function dispose(): void {
+ disposed = true;
+ clearHistory();
 }
 
 let lastConn: { state: ConnState; transport?: TransportKind; detail?: string } = { state: "connecting" };
@@ -1423,11 +1617,12 @@ function handleConnState(state: ConnState, transport: TransportKind | undefined,
 let lastModelInfo: Extract<ServerMessage, { type: "model_info" }> | null = null;
 
 function broadcast(msg: BgToPanel): void {
+  if (disposed) return;
   msg = { ...msg, conversationId } as BgToPanel;
 
   if (msg.kind === "server") msg = { ...msg, msg: { ...msg.msg, conversationId } };
 
-  for (const panel of panels) {
+  for (const panel of connectedPanels) {
     try {
       panel.postMessage(msg);
     } catch {
@@ -1437,6 +1632,7 @@ function broadcast(msg: BgToPanel): void {
 
 function recordAndBroadcastHistory(item: Parameters<PanelHistory["record"]>[0]): ReturnType<PanelHistory["record"]> {
   const entry = panelHistory.record(item);
+  if (disposed) return entry;
 
   if (item.kind === "user" || (item.kind === "server" && item.msg.type === "status" && item.msg.state === "idle")) flushHistory();
   else if (!historyFlushTimer) historyFlushTimer = setTimeout(flushHistory, 100);
@@ -2571,98 +2767,13 @@ async function attachPageContext<T extends Extract<ClientMessage, { type: "user_
   }
 }
 
-function ensureAskMenu(): void {
-  if (!chrome.contextMenus?.removeAll) return;
-  chrome.contextMenus.removeAll(() => {
-    chrome.contextMenus.create({
-      id: ASK_MENU_ID,
-      title: "问 By Your Side",
-      contexts: ["selection"],
-    });
-    chrome.contextMenus.create({
-      id: TEACH_MENU_ID,
-      title: "教我怎么操作这一页",
-      contexts: ["page", "selection"],
-    });
-  });
-}
-
 async function deliverAsk(ask: PendingAsk): Promise<void> {
   if (changingHistory) return;
   await chrome.storage.session.set({ [ASK_STORE]: {...ask, conversationId} });
   broadcast({ kind: "ask_selection", ask } satisfies BgToPanel);
 }
 
-if (conversationId === "default") ensureAskMenu();
-
-chrome.contextMenus?.onClicked.addListener((info, tab) => {
-  if (conversationForWindow(tab?.windowId, true) !== conversationId) return;
-
-  if (!tab?.id) return;
-  const tabId = tab.id;
-
-  if (info.menuItemId === TEACH_MENU_ID) {
-    const selected = clipSelection(String(info.selectionText ?? ""));
-    const ask: PendingAsk = {
-      text: selected ?? (tab.title || tab.url || "当前网页"),
-      draft: selected ? TEACH_SELECTION_DRAFT : TEACH_PAGE_DRAFT,
-      tabId,
-      title: tab.title ?? "",
-      url: tab.url ?? "",
-    };
-
-    void chrome.sidePanel.open({ tabId }).catch(() => {
-    });
-    void deliverAsk(ask);
-
-    return;
-  }
-
-  if (info.menuItemId !== ASK_MENU_ID) return;
-  const text = clipSelection(String(info.selectionText ?? ""));
-
-  if (!text) return;
-
-  const ask: PendingAsk = {
-    text,
-    tabId,
-    title: tab.title ?? "",
-    url: tab.url ?? "",
-  };
-
-  void chrome.tabs.sendMessage(tabId, { type: "ask-open", text }).catch(() => {
-    void chrome.sidePanel.open({ tabId }).catch(() => {
-    });
-    void deliverAsk(ask);
-  });
-});
-
-if (chrome.commands?.onCommand) {
-  chrome.commands.onCommand.addListener((command) => {
-    if (conversationId !== "default" || command !== "ask-selection") return;
-    void activeTargetTabs().then((tabs) => {
-      const tab = tabs[0];
-
-      if (!tab?.id) return;
-      void chrome.tabs.sendMessage(tab.id, { type: "ask-hotkey" }).catch(() => {
-      });
-    });
-  });
-}
-
-void chrome.sidePanel.setPanelBehavior({ openPanelOnActionClick: true }).catch(() => {
-});
-
-const tabPrewarm = new TabSkeletonCache((tabId, max) => pageText({ tabId, max }).catch(() => null));
-
-chrome.tabs.onRemoved.addListener((tabId) => {
-  tabPrewarm.invalidate(tabId);
-});
-
-chrome.tabs.onUpdated.addListener((tabId, changeInfo) => {
-  if (changeInfo.url || changeInfo.status === "loading") {
-    tabPrewarm.invalidate(tabId);
-  }
+function restoreControlBannerOnUpdate(tabId: number, changeInfo: chrome.tabs.OnUpdatedInfo): void {
   void (async () => {
     await controlReady;
 
@@ -2672,30 +2783,26 @@ chrome.tabs.onUpdated.addListener((tabId, changeInfo) => {
       await showUserControlGuarded(tabId);
     }
   })();
+}
 
-});
+function restoreControlBannerOnActivate(tabId: number): void {
+  void controlReady.then(async () => {
+    if (!(await memberTabIds()).includes(tabId)) return;
 
-function attachPanel(port: chrome.runtime.Port) {
-  if (panels.has(port)) return;
-  panels.add(port);
-  void chrome.tabs.query({ currentWindow: true }).then((tabs) => tabPrewarm.prewarmWindow(tabs)).catch(() => {});
-
-  if (conversationId === panelConversation(port)) void Promise.all([controlReady, historyReady]).then(() => syncPanel(port));
-
-  port.onMessage.addListener((raw: unknown) => {
-    if ((raw as PanelToBg)?.kind === "client" && (raw as Extract<PanelToBg, {kind:"client"}>).msg?.type === "voice") return;
-    const selectedAtReceipt = panelConversation(port);
-    void Promise.all([controlReady, historyReady]).then(() => handlePanelMessage(raw, selectedAtReceipt));
+    if (!gate.isUser()) return;
+    void showUserControlGuarded(tabId);
   });
+}
 
-  function handlePanelMessage(raw: unknown, selectedAtReceipt: string) {
-    const msg = raw as PanelToBg;
+async function runMarkAction(action: Parameters<typeof markActionUserText>[0]): Promise<void> {
+  if (action === "cancel") await cancelMarkHold(key()).catch(() => {});
 
-    if (!msg || typeof msg !== "object" || typeof msg.kind !== "string") return;
-    const requested = msg.kind === "client" ? msg.msg?.conversationId : "conversationId" in msg ? msg.conversationId : undefined;
+  const text = markActionUserText(action);
+  const outgoing = await attachPageContext({ type: "user_message", text });
+  uplink.sendClientMessage(outgoing);
+}
 
-    if ((requested ?? selectedAtReceipt) !== conversationId) return;
-
+function handlePanelMessage(port: chrome.runtime.Port, msg: PanelToBg) {
     switch (msg.kind) {
       case "client": {
         const wireClient = msg.msg;
@@ -2924,9 +3031,6 @@ function attachPanel(port: chrome.runtime.Port) {
     }
   }
 
-  port.onDisconnect.addListener(() => { panels.delete(port); });
-}
-
 function syncPanel(rawPort: chrome.runtime.Port, afterSeq?: number) {
  reconcileControlRun();
 
@@ -2973,82 +3077,6 @@ function syncPanel(rawPort: chrome.runtime.Port, afterSeq?: number) {
         port.postMessage({ kind: "synced" } satisfies BgToPanel);
 }
 
-installQuietTabs();
-
-chrome.tabs.onActivated.addListener((info) => {
-  void controlReady.then(async () => {
-    if (!(await memberTabIds()).includes(info.tabId)) return;
-
-    if (!gate.isUser()) return;
-    void showUserControlGuarded(info.tabId);
-  });
-});
-
-chrome.runtime.onMessage.addListener((raw: unknown, sender, sendResponse) => {
-  if (!raw || typeof raw !== "object") return;
-
-  if (conversationForWindow(sender.tab?.windowId, true) !== conversationId) return;
-  const msg = raw as { type?: unknown; action?: unknown; text?: unknown; draft?: unknown };
-
-  if (msg.type === "ASK_SELECTION_TO_PANEL") {
-    if (!sender.tab?.id || sender.frameId !== 0 || typeof msg.text !== "string") return;
-    const text = clipSelection(msg.text);
-
-    if (!text) { sendResponse({ ok: false, error: "先选中一段文字。" });
-
-      return; }
-
-    const draft = typeof msg.draft === "string" && msg.draft.trim() ? msg.draft.trim().slice(0, 200) : undefined;
-    const opened = chrome.sidePanel.open({ tabId: sender.tab.id });
-    void opened.then(() => deliverAsk({ text, ...(draft ? { draft } : {}), tabId: sender.tab!.id!, title: sender.tab!.title ?? "", url: sender.url ?? sender.tab!.url ?? "" }))
-      .then(() => sendResponse({ ok: true }), () => sendResponse({ ok: false, error: "未能转入侧栏，请重试。" }));
-
-    return true;
-  }
-
-  if (msg.type === "sidepanel_capture_tab") {
-    void (async () => {
-      try {
-        const tabs = await activeTargetTabs();
-        const tab = tabs[0] ?? (await chrome.tabs.query({ active: true, currentWindow: true })).find(t => !isPanelUrl(t.url));
-
-        if (!tab?.id || tab.windowId == null) {
-          sendResponse({ ok: false, error: "未找到当前激活的标签页" });
-
-          return;
-        }
-
-        const dataUrl = await chrome.tabs.captureVisibleTab(tab.windowId, { format: "png" });
-        sendResponse({
-          ok: true,
-          dataUrl,
-          title: tab.title ?? "页面截图",
-          url: tab.url ?? "",
-        });
-      } catch (err) {
-        sendResponse({ ok: false, error: err instanceof Error ? err.message : String(err) });
-      }
-    })();
-
-    return true;
-  }
-
-  if (msg.type === "handback_click") return;
-
-  if (msg.type !== "mark_action" || !isMarkActionId(msg.action)) return;
-  const action = msg.action;
-  void (async () => {
-    if (action === "cancel") await cancelMarkHold(key()).catch(() => {});
-
-    const text = markActionUserText(action);
-    const outgoing = await attachPageContext({ type: "user_message", text });
-    uplink.sendClientMessage(outgoing);
-    sendResponse({ ok: true });
-  })();
-
-  return true;
-});
-
 async function importReading(record: ReadingRecord): Promise<void> {
   for (const turn of record.turns) {
     recordAndBroadcastHistory({kind: 'user', text: turn.question === EXPLAIN_PROMPT ? '解释这段文字' : turn.question});
@@ -3073,7 +3101,7 @@ const isControllerWorkingOnTab = async (tabId: number): Promise<boolean> => {
   return active && (await memberTabIds()).includes(tabId);
 };
 
-return { importReading, clearHistory, isUserHeld: (sid: string) => gate.isSessionBlocked(sid), callbacks, attachPanel, handback: () => requestPanelControl('resume'),
+return { importReading, clearHistory, dispose, isUserHeld: (sid: string) => gate.isSessionBlocked(sid), callbacks, handlePanelMessage, syncPanel, deliverAsk, restoreControlBannerOnUpdate, restoreControlBannerOnActivate, runMarkAction, handback: () => requestPanelControl('resume'),
 spoken: async (text: string, context?: PageContext, card?: NudgeCard, typed = false) => {
   const sent = uplink.sendClientMessage(await attachPageContext({ type: lastStatus === "idle" ? "user_message" : "steer", text, context, ...(card || typed ? {} : { spoken: true as const }) }));
 

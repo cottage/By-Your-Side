@@ -526,6 +526,7 @@ export class BrowserAgentSession {
     releaseAfterHandback?: () => Array<{ id: string; description: string }>;
   } | null = null;
   private persistedResults = "";
+  private queuedResults: { fingerprint: string; pending: Promise<void> } | null = null;
   private checkpointReadFailed = false;
   private readonly toolArgs = new Map<string, Record<string, unknown>>();
   bindConversationContext(snapshot:()=>TaskProgressSnapshot|null):void { this.conversationSnapshot = snapshot; this.productContext?.bind(snapshot); }
@@ -565,10 +566,26 @@ export class BrowserAgentSession {
 
     if(attachments&&(!Array.isArray(attachments)||attachments.length>16||!attachments.every(isAttachment)))throw new Error('任务附件无效');
     const durable=this.durableTaskSnapshot(snapshot);
+    const fingerprint=JSON.stringify(durable);
     const saved = this.session.sessionManager.appendCustomEntry('sideagent-task-acceptance-v1',{snapshot:durable,attachments:structuredClone(attachments??[])});
 
-    if (saved instanceof Promise) return saved.then(() => { this.persistedResults=JSON.stringify(durable); });
-    this.persistedResults=JSON.stringify(durable);
+    if (saved instanceof Promise) {
+      const pending = saved.then(
+        () => {
+          this.persistedResults=fingerprint;
+          if (this.queuedResults?.pending === pending) this.queuedResults = null;
+        },
+        error => {
+          if (this.queuedResults?.pending === pending) this.queuedResults = null;
+          throw error;
+        },
+      );
+      this.queuedResults = { fingerprint, pending };
+
+      return pending;
+    }
+    this.persistedResults=fingerprint;
+    this.queuedResults=null;
   }
   persistRecoveryAttachments(runId:string|null,attachments?:Attachment[]):void | Promise<void> {
     if(!runId||!attachments?.length)return;
@@ -669,17 +686,33 @@ if(required.includes(key))candidates.set(key,attachment);
     const data = this.durableTaskSnapshot(snapshot);
     const fingerprint = JSON.stringify(data);
 
-    if (fingerprint === this.persistedResults) return;
+    if (this.queuedResults) {
+      if (this.queuedResults.fingerprint === fingerprint) return this.queuedResults.pending;
+    } else if (fingerprint === this.persistedResults) {
+      return;
+    }
+
     const saved = this.session.sessionManager.appendCustomEntry("sideagent-task-results-v1", data);
 
     if (saved instanceof Promise) {
-      const committed = saved.then(() => { this.persistedResults = fingerprint; });
-      void committed.catch(() => {});
+      const pending = saved.then(
+        () => {
+          this.persistedResults = fingerprint;
+          if (this.queuedResults?.pending === pending) this.queuedResults = null;
+        },
+        error => {
+          if (this.queuedResults?.pending === pending) this.queuedResults = null;
+          throw error;
+        },
+      );
+      this.queuedResults = { fingerprint, pending };
+      void pending.catch(() => {});
 
-      return committed;
+      return pending;
     }
 
     this.persistedResults = fingerprint;
+    this.queuedResults = null;
   }
   readPersistedTaskResults(): TaskProgressSnapshot | null {
     try {
@@ -691,6 +724,9 @@ if(required.includes(key))candidates.set(key,attachment);
       const data=entry.customType==='sideagent-task-acceptance-v1'?(entry.data as {snapshot?:unknown})?.snapshot:entry.data;
 
       if (!isTaskProgressSnapshot(data) || !data.results) throw new Error(TASK_CHECKPOINT_UNAVAILABLE);
+      if (!this.persistedResults && !this.queuedResults) {
+        this.persistedResults = JSON.stringify(this.durableTaskSnapshot(data));
+      }
 
       return data;
     } catch {

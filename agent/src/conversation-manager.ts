@@ -130,6 +130,12 @@ function openTaskMatchesRequestSite(request: TaskActionRequest, snapshot: TaskPr
 }
 
 const WARM_UP_INTERVAL_MS = 30_000;
+const TRANSIENT_STREAM_EVENTS: ReadonlySet<string> = new Set([
+  "text_delta",
+  "thinking_delta",
+  "user_delivery_stream",
+  "context_usage",
+]);
 
 export class ConversationManager {
   taskRecords = new TaskRecordStore();
@@ -1958,6 +1964,11 @@ return receipt;
     return generation !== this.clearGeneration || summary.checkpoint === "unavailable";
   }
 
+  private persistPumpProgress(id: string, message: ServerMessage, snapshot: TaskProgressSnapshot): void {
+    if (message.type === "agent_event" && TRANSIENT_STREAM_EVENTS.has(message.event.kind)) return;
+    this.entries.get(id)?.runtime.session.persistTaskResults?.(snapshot);
+  }
+
   private isInvalidCreation(generation: number): boolean {
     return generation !== this.clearGeneration || this.lifecycle === "disposed";
   }
@@ -2025,7 +2036,7 @@ return receipt;
         return;
       }
 
-      this.entries.get(id)?.runtime.session.persistTaskResults?.(progressSnapshot);
+      this.persistPumpProgress(id, message, progressSnapshot);
       summary.runId = progressSnapshot.runId;
       const live=this.entries.get(id)?.runtime;
       const carriesIdentity=['tool_call','control_result','team_status','status'].includes(message.type)||(message.type==='agent_event'&&message.event.kind==='agent_start');
@@ -3038,6 +3049,7 @@ return;
     this.pending.clear();
     this.requests.clear();
 
+    this.reading.clear();
     for (const observer of this.observers.values()) observer.dispose();
     for (const abort of this.voiceTurnAborts.values()) abort.abort();
     await Promise.all([...this.entries.values()].map(entry => entry.runtime.session.flushPersistence?.()));
@@ -3047,6 +3059,7 @@ return;
 
     this.observers.clear();
     this.voiceTurnAborts.clear();
+    this.voiceTurns.clear();
     this.entries.clear();
     this.progress.clear();
     this.pendingStarts.clear();
@@ -3063,6 +3076,12 @@ return;
     this.lastTaskViews.clear();
     this.taskViewQueued.clear();
     this.taskMutations.clear();
+    this.skillDrafts.clear();
+    this.skillRuns.clear();
+    this.memoryForgetRequests.clear();
+    this.warmedAt.clear();
+    this.goalContinuing.clear();
+    this.directVoiceInputs.clear();
     this.taskQueue.clear();
     this.dispatcher.clear();
     this.inputDispatcher.clear();
@@ -3076,7 +3095,7 @@ return;
     return list;
   }
 
-  dispose(): void { this.lifecycle="disposed";this.taskViewQueued.clear();this.controls.disconnect();
+  dispose(): void { this.lifecycle="disposed";this.taskViewQueued.clear();this.reading.clear();this.voiceTurns.clear();this.controls.disconnect();
     for (const observer of this.observers.values()) observer.dispose();
 
 for (const { runtime } of this.entries.values()) runtime.dispose(); }
