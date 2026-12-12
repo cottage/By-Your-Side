@@ -8,7 +8,7 @@ import { ELEMENT_PROPERTIES } from "../../shared/element-state.js";
 import { formatEffectReport, type EffectReport } from "../../shared/effect.js";
 import { formatFetchReply, fetchFailureReason, type FetchReply } from "./fetch-result.js";
 import { redactCredentialText, wrapPageContent } from "../../shared/untrusted.js";
-import { isLeadSession, type Attachment, type FileAttachment, type TabInfo, type ToolContract, type ToolName, type UploadFilePayload } from "../../shared/protocol.js";
+import type { Attachment, FileAttachment, TabInfo, ToolContract, ToolName, UploadFilePayload } from "../../shared/protocol.js";
 import { createHash } from "node:crypto";
 import { FOREIGN_TAB_ERROR } from "../../shared/control.js";
 import { WRITE_TOOLS } from "../../shared/effect-policy.js";
@@ -241,9 +241,8 @@ interface BrowserToolExecution {
   };
 }
 
-export function createBrowserTools(rpc: ToolRpc, sessionId?: string, takeTab?: (tabId?: number) => Promise<unknown>, canExecute?: (name: ToolName) => boolean, execution?: BrowserToolExecution, translateBatch?: TranslateBatch): ToolDefinition[] {
-  const sid = sessionId && !isLeadSession(sessionId) ? sessionId : undefined;
-  const siteNotesAfter = async (url: string): Promise<string> => (sid ? null : await execution?.siteNotesFor?.(url).catch(() => null)) ?? "";
+export function createBrowserTools(rpc: ToolRpc, takeTab?: (tabId?: number) => Promise<unknown>, canExecute?: (name: ToolName) => boolean, execution?: BrowserToolExecution, translateBatch?: TranslateBatch): ToolDefinition[] {
+  const siteNotesAfter = async (url: string): Promise<string> => (await execution?.siteNotesFor?.(url).catch(() => null)) ?? "";
   const files = execution?.files;
   const programHelpers = availableProgramHelpers({ saveFile: !!files });
 
@@ -353,7 +352,7 @@ export function createBrowserTools(rpc: ToolRpc, sessionId?: string, takeTab?: (
     const signal = scope?.signal;
     const sdkId = execution ? (stepId ?? scope?.toolCallId) : undefined;
 
-    if (sdkId) rpc.ensureToolCall?.(sdkId, name, sid);
+    if (sdkId) rpc.ensureToolCall?.(sdkId, name);
     const recoveryRead = name === 'read_element' ? (params as {readback?:{documentId:string;deadline:number}}).readback : undefined;
     const gated = !!(execution && (requiresControlGate(name, params) || recoveryRead));
     const rejectCall = () => { if (sdkId) rpc.markCallRejected?.(sdkId); };
@@ -372,7 +371,7 @@ export function createBrowserTools(rpc: ToolRpc, sessionId?: string, takeTab?: (
       throw new Error(STALE_STEP_MESSAGE);
     }
 
-    const callParams = rpc.resolvePageParams?.(name, params, sid) ?? params;
+    const callParams = rpc.resolvePageParams?.(name, params) ?? params;
 
     const assertCall = (target: Record<string, unknown>) => {
       try {
@@ -395,7 +394,7 @@ export function createBrowserTools(rpc: ToolRpc, sessionId?: string, takeTab?: (
       throw new Error(`工具 ${modelToolOf(name)} 当前未启用，操作未执行`);
     }
 
-    if (!sid && takeTab && (name === "switch_tab" || name === "close_tab")) {
+    if (takeTab && (name === "switch_tab" || name === "close_tab")) {
       await takeTab(typeof callParams.tabId === "number" ? callParams.tabId : undefined);
     }
 
@@ -407,26 +406,26 @@ export function createBrowserTools(rpc: ToolRpc, sessionId?: string, takeTab?: (
 
         if(remaining<=0)throw new Error('Readback deadline elapsed');
 
-        return rpc.call(name,callParams,remaining,sid,programId,executionEpoch,sdkId,signal);
+        return rpc.call(name,callParams,remaining,undefined,programId,executionEpoch,sdkId,signal);
       }
 
       // WHY: guide_step never clicks for the user and waits up to 2 minutes, so voice interrupt/hangup must abort it and trigger host tool_cancel cleanup.
       const callSignal = name === "guide_step" ? signal : undefined;
 
       if (sdkId === undefined) {
-        if (executionEpoch !== undefined) return rpc.call(name, callParams, rpcTimeoutMs, sid, programId, executionEpoch, undefined, callSignal, programDeadline);
+        if (executionEpoch !== undefined) return rpc.call(name, callParams, rpcTimeoutMs, undefined, programId, executionEpoch, undefined, callSignal, programDeadline);
 
-        return programId ? rpc.call(name, callParams, rpcTimeoutMs, sid, programId, undefined, undefined, callSignal, programDeadline) : rpc.call(name, callParams, rpcTimeoutMs, sid, undefined, undefined, undefined, callSignal);
+        return programId ? rpc.call(name, callParams, rpcTimeoutMs, undefined, programId, undefined, undefined, callSignal, programDeadline) : rpc.call(name, callParams, rpcTimeoutMs, undefined, undefined, undefined, undefined, callSignal);
       }
 
-      return rpc.call(name, callParams, rpcTimeoutMs, sid, programId, executionEpoch, sdkId, callSignal, programDeadline, scope?.beforeDispatch);
+      return rpc.call(name, callParams, rpcTimeoutMs, undefined, programId, executionEpoch, sdkId, callSignal, programDeadline, scope?.beforeDispatch);
     };
 
     const invokeReleasingIdleOwner = async (executionEpoch?: number) => {
       try {
         return await invoke(executionEpoch);
       } catch (error) {
-        const blockedByIdleOwner = !sid && error instanceof Error && error.message.includes(FOREIGN_TAB_ERROR)
+        const blockedByIdleOwner = error instanceof Error && error.message.includes(FOREIGN_TAB_ERROR)
           && "executionFact" in error && error.executionFact === "not_executed";
 
         if (!blockedByIdleOwner || !execution?.releaseIdleTab) throw error;
@@ -484,7 +483,7 @@ export function createBrowserTools(rpc: ToolRpc, sessionId?: string, takeTab?: (
     defineTool({
       name: "page_translation",
       label: "翻译网页",
-      description: 'Change the translation displayed IN the webpage only when the current user asks for that change. For a translation requested in the sidebar, in chat, or by voice, read the requested source and give the translation in the requested answer channel; leave the webpage unchanged. A request about particular text on a webpage does not by itself authorize writing to it. For requested in-page translation limited to particular paragraphs (including a follow-up to put those translations on the page), pass scope with the observed page URL and one unique source quote per paragraph. Read the original if necessary. Never omit scope to work around a missing or ambiguous quote. Omit scope only for an explicitly requested whole-page translation. action:"translate" also resumes incomplete work, default target 简体中文 and default bilingual; pass mode:"translated" only when the user wants the webpage to show the translation without the original. action:"display" switches existing results without translating again: mode bilingual/translated, optional fontSize in px (10–48), fontFamily:"songti" for 宋体 or "original" to restore the site font. In display, submit ONLY the fields this request changes; omitted fields keep the current page state (a font-only request must not carry mode or fontSize), and never add display attributes the user did not ask to change. For a font or display-only request, call display ONLY. Its remaining count does not authorize resuming translation; do not call translate unless the user asks to translate or continue. For 宋体, the original font or the size of translations made by this tool, use display, not handwritten JS. action:"restore" restores original text. Keeps links and original nodes. Does not translate editable fields, code, images, PDF or frames. Receipt has translated/remaining/unsupported paragraph counts: report partial work honestly. If incompleteReason is present, keep completed text and report the changing content or limit; do not automatically restart translation.' + TRANSLATION_JS_FALLBACK + ' Do not delegate page translation to workers.',
+      description: 'Change the translation displayed IN the webpage only when the current user asks for that change. For a translation requested in the sidebar, in chat, or by voice, read the requested source and give the translation in the requested answer channel; leave the webpage unchanged. A request about particular text on a webpage does not by itself authorize writing to it. For requested in-page translation limited to particular paragraphs (including a follow-up to put those translations on the page), pass scope with the observed page URL and one unique source quote per paragraph. Read the original if necessary. Never omit scope to work around a missing or ambiguous quote. Omit scope only for an explicitly requested whole-page translation. action:"translate" also resumes incomplete work, default target 简体中文 and default bilingual; pass mode:"translated" only when the user wants the webpage to show the translation without the original. action:"display" switches existing results without translating again: mode bilingual/translated, optional fontSize in px (10–48), fontFamily:"songti" for 宋体 or "original" to restore the site font. In display, submit ONLY the fields this request changes; omitted fields keep the current page state (a font-only request must not carry mode or fontSize), and never add display attributes the user did not ask to change. For a font or display-only request, call display ONLY. Its remaining count does not authorize resuming translation; do not call translate unless the user asks to translate or continue. For 宋体, the original font or the size of translations made by this tool, use display, not handwritten JS. action:"restore" restores original text. Keeps links and original nodes. Does not translate editable fields, code, images, PDF or frames. Receipt has translated/remaining/unsupported paragraph counts: report partial work honestly. If incompleteReason is present, keep completed text and report the changing content or limit; do not automatically restart translation.' + TRANSLATION_JS_FALLBACK,
       parameters: Type.Object({
         action: Type.Union([Type.Literal('translate'), Type.Literal('display'), Type.Literal('restore')]),
         scope: Type.Optional(Type.Object({
@@ -502,7 +501,7 @@ export function createBrowserTools(rpc: ToolRpc, sessionId?: string, takeTab?: (
         let concurrency: number | undefined;
         if (request.action === 'translate') {
           if (!scope || !execution?.beforePageTranslation) throw new Error('本会话无法核对网页翻译授权，未改动页面。');
-          request = rpc.resolvePageParams('page_translation', params, sid) as unknown as TranslationRequest;
+          request = rpc.resolvePageParams('page_translation', params) as unknown as TranslationRequest;
           const authorized = await execution.beforePageTranslation(request, id, signal);
           scope.beforeDispatch = authorized.beforeDispatch;
           concurrency = authorized.concurrency;
@@ -511,7 +510,7 @@ export function createBrowserTools(rpc: ToolRpc, sessionId?: string, takeTab?: (
         const result = await runPageTranslation(request,
           async command => await call('page_translation', {...command}) as TranslationReceipt,
           translateBatch ?? (async () => { throw new Error('当前会话的翻译模型不可用。'); }), signal ?? new AbortController().signal,
-          {...(concurrency !== undefined ? { concurrency } : {}), settle: async command => { await rpc.call('page_translation', {...command}, 5_000, sid); }});
+          {...(concurrency !== undefined ? { concurrency } : {}), settle: async command => { await rpc.call('page_translation', {...command}, 5_000); }});
 
         return textResult(pageTranslationReceiptText(request.action, result), result);
       },
@@ -519,9 +518,9 @@ export function createBrowserTools(rpc: ToolRpc, sessionId?: string, takeTab?: (
     defineTool({
       name: "read_element",
       label: "Read complete element",
-      description: "Read a unique current element without changing the page. By default return complete browser-rendered text in text, preserving paragraph breaks, plus field value. The same rendered text is used by fill({from:{target}}). Choose the complete article/reply element from the snapshot; body includes unrelated navigation and other replies. Raw DOM text is available explicitly with properties:['textContent']; it omits paragraph breaks and includes hidden descendants. For controls/media use properties (paused, currentTime, checked, enabled, visible, expanded, pressed, value), not handwritten JS probes. Native select has two different states: value is the option's internal value/id (for example 'c'), while displayValue is the visible label the user sees (for example '远山'). When the requested state is expressed as a human-visible option label, verify with displayValue, never compare that label to value or selected. To verify or wait, use expect:{property:'paused',equals:true}, expect:{property:'displayValue',equals:'远山'} for a select label, or expect:{property:'textContent',contains:'Saved'}, with timeoutMs up to 5000. Returns check.matched only when that exact condition holds; timeout is a failure, never success. Use a current snapshot @ref or unique observed native CSS; ambiguity/stale refs fail without switching targets. Works inside browser_run with the same parameters. Main may read any tab; workers only assigned tabs.",
+      description: "Read a unique current element without changing the page. By default return complete browser-rendered text in text, preserving paragraph breaks, plus field value. The same rendered text is used by fill({from:{target}}). Choose the complete article/reply element from the snapshot; body includes unrelated navigation and other replies. Raw DOM text is available explicitly with properties:['textContent']; it omits paragraph breaks and includes hidden descendants. For controls/media use properties (paused, currentTime, checked, enabled, visible, expanded, pressed, value), not handwritten JS probes. Native select has two different states: value is the option's internal value/id (for example 'c'), while displayValue is the visible label the user sees (for example '远山'). When the requested state is expressed as a human-visible option label, verify with displayValue, never compare that label to value or selected. To verify or wait, use expect:{property:'paused',equals:true}, expect:{property:'displayValue',equals:'远山'} for a select label, or expect:{property:'textContent',contains:'Saved'}, with timeoutMs up to 5000. Returns check.matched only when that exact condition holds; timeout is a failure, never success. Use a current snapshot @ref or unique observed native CSS; ambiguity/stale refs fail without switching targets. Works inside browser_run with the same parameters. Pass tabId to read any open tab without switching to it.",
       parameters: Type.Object({
-        tabId: Type.Optional(Type.Number({ description: "Owned tab id; omit to use this member's working tab" })),
+        tabId: Type.Optional(Type.Number({ description: "Tab id to read; omit for the working tab" })),
         target: Type.String({ description: 'Current "@N" snapshot ref, "loc=css:...", or unique native CSS selector' }),
         properties: Type.Optional(Type.Array(Type.Union(ELEMENT_PROPERTIES.map(p => Type.Literal(p))), { maxItems: ELEMENT_PROPERTIES.length, description: 'Read these state properties; omit for complete text/value. A property this element has no valid value for comes back null with a note.' })),
         expect: Type.Optional(Type.Union([
@@ -546,7 +545,7 @@ export function createBrowserTools(rpc: ToolRpc, sessionId?: string, takeTab?: (
       label: "Read matching elements",
       description: "Host-only, bounded readback of EVERY current element matching a native CSS selector, without changing the page: text, visibility, position and computed style for each match, plus total/truncated counts. Each match carries target, a locator for that one element: pass it to click/mark/read_element instead of the shared selector, which matches them all. Use to verify page-wide annotation/highlight/marking state that a single read_element cannot cover; the host reads this directly, it is never a model claim.",
       parameters: Type.Object({
-        tabId: Type.Optional(Type.Number({ description: "Owned tab id; omit to use this member's working tab" })),
+        tabId: Type.Optional(Type.Number({ description: "Tab id to read; omit for the working tab" })),
         selector: Type.String({ minLength: 1, description: "Native CSS selector; every current match is read, up to limit." }),
         limit: Type.Optional(Type.Integer({ minimum: 1, maximum: 200, description: "Maximum elements to read (1-200, matching the executor bound); excess are reported as truncated, not silently dropped." })),
       }),
@@ -568,7 +567,7 @@ export function createBrowserTools(rpc: ToolRpc, sessionId?: string, takeTab?: (
         rpc.noteToolFact?.(id, "unknown");
 
         let result: Awaited<ReturnType<typeof runBrowserProgram>>;
-        const startUrls = sid ? null : await (readAfterNavigate("list_tabs", {}) as Promise<ToolContract["list_tabs"]["data"]>)
+        const startUrls = await (readAfterNavigate("list_tabs", {}) as Promise<ToolContract["list_tabs"]["data"]>)
           .then(d => new Map(d.tabs.map(tab => [tab.id, tab.url])), () => null);
         const pageAfter = async (tabId: number): Promise<ToolContract["snapshot"]["data"] | null> => {
           for (let attempt = 0; attempt < 3 && !signal?.aborted; attempt++) {
@@ -633,7 +632,7 @@ export function createBrowserTools(rpc: ToolRpc, sessionId?: string, takeTab?: (
         try {
           result = await runBrowserProgram({ code: params.code,
           call: (name, args, stepId, origin, deadline) => call(name, args, id, stepId, origin, undefined, deadline), signal, id,
-          userMessageWaiting: sid ? undefined : () => rpc.userMessageWaiting?.() ?? false,
+          userMessageWaiting: () => rpc.userMessageWaiting?.() ?? false,
           saveFile: files ? async (args) => {
             const store = files();
 
@@ -744,9 +743,7 @@ export function createBrowserTools(rpc: ToolRpc, sessionId?: string, takeTab?: (
       name: "tabs",
       label: "Tabs",
       description:
-        sid
-          ? 'One tool for browser tabs. action:"list" lists the tabs assigned to you; other members\' and user tabs are not available to workers.'
-          : 'One tool for browser tabs, in one call: action:"list" lists ALL tabs (id, title, URL) including user-opened and other conversations\' — reading does not claim them' + TABS_LIST_AT_START + '; action:"active" returns the tab the user is looking at right now (use it for "this page" when the message carries no page context, then action:"switch"); action:"open" opens url (omit for blank) in a NEW background tab and claims it as the working tab — the user keeps seeing their own page; action:"switch" makes tabId the working tab in the background — the user keeps seeing their own page; action:"show" makes tabId the working tab AND brings it in front of the user — use it only when the user explicitly asks to switch to a page right now ("切到…", "切过去", "给我看那一页"); action:"show" with url (no tabId) opens that page in a new tab right in front of the user — use it when the request is just to open or go to a page to look at it ("打开 YouTube", "打开维基百科", "go to github") and nothing else is asked; pages you open to read or work in still use action:"open"; action:"close" closes tabId or the working tab.' + TABS_RESULT_IN_BACKGROUND + ' Open returns when the document is interactive, not when all resources finish, and its result already contains a fresh snapshot of the new page; a readiness timeout is not confirmed success — check the URL in that result before acting.',
+        'One tool for browser tabs, in one call: action:"list" lists ALL tabs (id, title, URL) including user-opened and other conversations\' — reading does not claim them' + TABS_LIST_AT_START + '; action:"active" returns the tab the user is looking at right now (use it for "this page" when the message carries no page context, then action:"switch"); action:"open" opens url (omit for blank) in a NEW background tab and claims it as the working tab — the user keeps seeing their own page; action:"switch" makes tabId the working tab in the background — the user keeps seeing their own page; action:"show" makes tabId the working tab AND brings it in front of the user — use it only when the user explicitly asks to switch to a page right now ("切到…", "切过去", "给我看那一页"); action:"show" with url (no tabId) opens that page in a new tab right in front of the user — use it when the request is just to open or go to a page to look at it ("打开 YouTube", "打开维基百科", "go to github") and nothing else is asked; pages you open to read or work in still use action:"open"; action:"close" closes tabId or the working tab.' + TABS_RESULT_IN_BACKGROUND + ' Open returns when the document is interactive, not when all resources finish, and its result already contains a fresh snapshot of the new page; a readiness timeout is not confirmed success — check the URL in that result before acting.',
       parameters: Type.Object({
         action: Type.Union([Type.Literal("list"), Type.Literal("active"), Type.Literal("open"), Type.Literal("switch"), Type.Literal("show"), Type.Literal("close")], {
           description: "list | active | open | switch | show | close",
@@ -800,7 +797,7 @@ export function createBrowserTools(rpc: ToolRpc, sessionId?: string, takeTab?: (
           const opened = data.tabClosed ? `Opened ${data.url} in a new tab, which Chrome then closed` : `Created tab ${data.tabId}: ${data.title || "(loading)"} — ${data.url}`;
           const text = `${opened}; document: ${data.readiness ?? "not checked"}${data.retry ? `\n${data.retry}` : ""}${(data.readiness === "download" || data.readiness === "error_page") && data.note ? `\n${data.note}` : ""}`;
 
-          if (sid || data.tabClosed) return textResult(text, data);
+          if (data.tabClosed) return textResult(text, data);
 
           if (params.url && execution?.openForUser?.()) await call("switch_tab", { tabId: data.tabId, show: true }).catch(() => undefined);
 
@@ -866,8 +863,6 @@ export function createBrowserTools(rpc: ToolRpc, sessionId?: string, takeTab?: (
         const head = `Navigation result: ${data.url} — ${data.title}; document: ${data.readiness ?? "not checked"}${data.retry ? `\n${data.retry}` : ""}${data.note && data.readiness !== "download" && data.readiness !== "error_page" && (data.workingTabId != null || data.readiness === "complete") ? `\n${data.note}` : ""}`;
 
         if (data.readiness === "download" || data.readiness === "error_page") return textResult(data.note ? `${head}\n${data.note}` : head, data);
-
-        if (sid && data.readiness === "timeout") return textResult(head, data);
         const notes = await siteNotesAfter(data.url);
 
         try {
@@ -884,7 +879,7 @@ export function createBrowserTools(rpc: ToolRpc, sessionId?: string, takeTab?: (
       name: "snapshot",
       label: "Snapshot",
       description:
-        "Read a tab as indented text. Main can pass any tabId without taking control; omit tabId for the working tab. Workers can read only assigned tabs. scope=full_page (default): the real CDP accessibility tree (covers shadow DOM and virtualized content); rendered content (including headings, text, images and controls) carries [ref=N] when backed by a DOM node (= backendDOMNodeId, CDP path). scope=viewport: a viewport-only simplified DOM snapshot (downgrade, not the full AX tree); its refs are DOM snapshot numbers valid only via the DOM path — do not mix them with older AX refs. This is your primary way to observe the page.",
+        "Read a tab as indented text. Pass any tabId without taking control; omit tabId for the working tab. scope=full_page (default): the real CDP accessibility tree (covers shadow DOM and virtualized content); rendered content (including headings, text, images and controls) carries [ref=N] when backed by a DOM node (= backendDOMNodeId, CDP path). scope=viewport: a viewport-only simplified DOM snapshot (downgrade, not the full AX tree); its refs are DOM snapshot numbers valid only via the DOM path — do not mix them with older AX refs. This is your primary way to observe the page.",
       promptGuidelines: [
         "Take a snapshot after actions that change the page; navigate, tabs action:\"open\" and a click that loads a new page already return a fresh snapshot of it.",
         "Ref numbers are stable for persistent nodes, but @N must appear in the latest snapshot. A new snapshot replaces the available ref set; navigation or node replacement invalidates old refs.",
@@ -1165,7 +1160,7 @@ export function createBrowserTools(rpc: ToolRpc, sessionId?: string, takeTab?: (
       name: "fill",
       label: "Fill",
       description:
-        "Replace a field (input, textarea, contenteditable or native select); no focus click needed. Give value OR from. Use a complete task_goals/capture_page_material fieldValues value in one call, retaining requested newlines and URL. For a select, value is the visible option label. from copies rendered source text without retyping; it copies the whole element unless range selects sentences or paragraphs. Range first is 1-based (negative counts from the end), count is exact. Target supports the same locators as click. New suggestions or dependent fields are returned with refs.",
+        "Replace a field (input, textarea, contenteditable or native select); no focus click needed. Give value OR from. Fill the complete field value in one call, retaining requested newlines and URL. For a select, value is the visible option label. from copies rendered source text without retyping; it copies the whole element unless range selects sentences or paragraphs. Range first is 1-based (negative counts from the end), count is exact. Target supports the same locators as click. New suggestions or dependent fields are returned with refs.",
       parameters: Type.Object({
         target: Type.String({ description: '"@N" ref, "loc=css:..." locator, or raw CSS selector' }),
         value: Type.Optional(Type.String({ description: "Value to set. Give exactly one of value and from." })),
@@ -1500,7 +1495,7 @@ export function createBrowserTools(rpc: ToolRpc, sessionId?: string, takeTab?: (
   const definitions = makeDefinitions(call, undefined);
 
   return execution ? definitions.map(tool => ({ ...tool, execute: async (...args: Parameters<ToolDefinition["execute"]>) => {
-    rpc.ensureToolCall?.(args[0], tool.name as ToolName, sid);
+    rpc.ensureToolCall?.(args[0], tool.name as ToolName);
     const scope: ExecutionScope = {epoch: execution.epoch(), toolCallId: args[0], signal: args[2]};
     const scoped = makeDefinitions(makeCall(scope), scope).find(candidate => candidate.name === tool.name) ?? tool;
 

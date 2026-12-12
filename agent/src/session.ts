@@ -161,7 +161,6 @@ export interface SessionCreateOptions {
   miniApps?: () => Promise<boolean>;
   translationStyle?: () => string;
   conversationId?: string;
-  memberId?: string;
 }
 
 const OPEN_INTENT = /打开|开一下|\bopen\b|go to|带我去|给我看/i;
@@ -640,7 +639,7 @@ if(required.includes(key))candidates.set(key,attachment);
     if (!c || c.state !== 'RUNNING' || !c.processingVersion || !this.session?.model || this.session.isStreaming || this.hold.isHeld()) throw new TaskActionRejected('当前不能自动继续。');
     this.activeGoal = snapshot.goal;
     this.activeGoalPage = { tabId: c.tabId, url: c.url };
-    this.rpc?.setPageTarget(this.memberId, c.tabId);
+    this.rpc?.setPageTarget(undefined, c.tabId);
     const source = pageReading(await this.rpc!.call('page_text', { tabId: c.tabId, max: WHOLE_SOURCE_MAX_CHARS }));
     const complete = !!source?.text.trim() && source.url === c.url && source.totalChars === source.text.length;
     if (!complete && !userInitiated) throw new IncompletePageSource('结果尚未提供完整来源，已暂停分析和标注。');
@@ -661,14 +660,14 @@ if(required.includes(key))candidates.set(key,attachment);
   private async assertContinuationTool(name: string, params: Record<string, unknown>): Promise<void> {
     if (this.sourcePreparationOnly) {
       const page = this.conversationSnapshot()?.recoveryInput?.page;
-      if (!['snapshot','read_element','read_elements','wait_for_condition','task_goals','send_user_message'].includes(name)
+      if (!['snapshot','read_element','read_elements','wait_for_condition','send_user_message'].includes(name)
         || params.tabId !== undefined && params.tabId !== page?.tabId) throw new IncompletePageSource('完整来源尚未就绪，现在只可读取原页面、登记等待条件或向用户说明。');
     }
     const c = this.conversationSnapshot()?.continuation;
     if (!c || c.state === 'COMPLETED') return;
     if (c.state !== 'RUNNING') throw new Error('委托当前没有可执行片段，操作未执行。');
     if (Date.now() >= c.expiresAt || c.activeMs + (c.segmentStartedAt === null ? 0 : Date.now() - c.segmentStartedAt) >= c.maxActiveMs || c.modelCalls >= c.maxModelCalls) throw new Error('委托期限或预算已用完，操作未执行。');
-    if (!new Set(['snapshot','read_element','read_elements','mark','clear_marks','task_goals','record_task_results','send_user_message','wait_for_condition','read_attachment','answer_ui_guide']).has(name)) throw new Error('自动续做仅允许读取、分析和页面标注，本次操作未执行。');
+    if (!new Set(['snapshot','read_element','read_elements','mark','clear_marks','record_task_results','send_user_message','wait_for_condition','read_attachment','answer_ui_guide']).has(name)) throw new Error('自动续做仅允许读取、分析和页面标注，本次操作未执行。');
     if (params.tabId !== undefined && params.tabId !== c.tabId) throw new Error('自动续做不能访问其他页面。');
     if (['snapshot','read_element','read_elements','mark','clear_marks'].includes(name)) {
       const [tabs, identity] = await Promise.all([
@@ -747,10 +746,9 @@ if(required.includes(key))candidates.set(key,attachment);
     private readonly handbackRestoreTimeoutMs = HANDBACK_RESTORE_TIMEOUT_MS,
     private readonly memoryRuntime: MemoryRuntime | null = null,
     private readonly rpc: ToolRpc | null = null,
-    private readonly memberId?: string,
   ) {
     const lateHandler = (info: Parameters<NonNullable<ToolRpc["onLateResult"]>>[0]) => {
-      if ((info.sessionId ?? LEAD_SESSION_ID) !== (this.memberId ?? LEAD_SESSION_ID)) return;
+      if ((info.sessionId ?? LEAD_SESSION_ID) !== LEAD_SESSION_ID) return;
       this.callbacks.emit({
         kind: "tool_late_result",
         toolCallId: info.toolCallId ?? info.id,
@@ -760,7 +758,7 @@ if(required.includes(key))candidates.set(key,attachment);
       });
     };
 
-    if (this.rpc && !this.memberId && !this.rpc.onLateResult) this.rpc.onLateResult = lateHandler;
+    if (this.rpc && !this.rpc.onLateResult) this.rpc.onLateResult = lateHandler;
     else this.rpc?.addLateResultListener(lateHandler);
   }
   bindDeliveryRun(getRunId: () => string | null): void { this.deliveryRunId = getRunId; }
@@ -813,7 +811,7 @@ if(required.includes(key))candidates.set(key,attachment);
   private holdsAnswer(event: AgentUiEvent): boolean {
     const kind = event.kind === 'user_delivery' ? event.delivery.kind : event.kind === 'user_delivery_stream' ? event.stream.kind : null;
 
-    if (!kind || kind === 'ack' || this.memberId) return false;
+    if (!kind || kind === 'ack') return false;
 
     return this.spokenAsk || this.severalAsksNow();
   }
@@ -957,7 +955,7 @@ if(required.includes(key))candidates.set(key,attachment);
 
   warmPageObservation(context?: PageContext): void {
     const tabId = context?.tabId;
-    if (!this.rpc || this.memberId || typeof tabId !== "number" || !context?.url || this.session?.isStreaming || this.hold.isHeld()) return;
+    if (!this.rpc || typeof tabId !== "number" || !context?.url || this.session?.isStreaming || this.hold.isHeld()) return;
     const now = Date.now();
     if (this.warmedObservation && this.warmedObservation.tabId === tabId && this.warmedObservation.url === context.url && now - this.warmedObservation.at < 5_000 && this.warmedObservation.tabs) return;
     this.warmedObservation = {
@@ -1052,7 +1050,7 @@ if(required.includes(key))candidates.set(key,attachment);
       const artifactStore = sendOptions ? createArtifactStore(event => { resultHost?.noteSavedFile(event); callbacks.emit(event); }, options?.artifactPersistence, initialFiles) : null;
 
       const customTools: ToolDefinition[] = [
-          ...(options?.customTools ?? createBrowserTools(rpc, undefined, undefined, undefined, {
+          ...(options?.customTools ?? createBrowserTools(rpc, undefined, undefined, {
             epoch: () => resultHost?.executionEpoch() ?? 0,
             beforeCopy: async () => resultHost ? resultHost.prepareCopyCheck() : {record() {}},
             beforePageTranslation: (request, id, signal) => resultHost!.preparePageTranslation(request, id, signal),
@@ -1128,7 +1126,7 @@ if(required.includes(key))candidates.set(key,attachment);
       });
 
       memoryHost = session;
-      const wrapper = new BrowserAgentSession(session, null, callbacks, models, HANDBACK_RESTORE_TIMEOUT_MS, memoryRuntime, rpc, options?.memberId);
+      const wrapper = new BrowserAgentSession(session, null, callbacks, models, HANDBACK_RESTORE_TIMEOUT_MS, memoryRuntime, rpc);
 
       if (memoryRuntime) memoryRuntime.onRecord = (type, data) => wrapper.runTrace.record(type, data);
       resultHost = wrapper;
@@ -1188,19 +1186,19 @@ if(required.includes(key))candidates.set(key,attachment);
       };
 
       if(productContext)productContext.onProjection=data=>wrapper.runTrace.record("harness_context",data);
-      wrapper.learnedOperations = options?.memberId ? null : options?.learnedOperations ?? null;
+      wrapper.learnedOperations = options?.learnedOperations ?? null;
       wrapper.translationStyle = options?.translationStyle ?? null;
 
       if (productContext && wrapper.learnedOperations) productContext.siteNotes = url => wrapper.siteNotesFor(url, 1_000);
 
-      if (productContext && !options?.memberId && options?.miniApps) productContext.miniApps = options.miniApps;
+      if (productContext && options?.miniApps) productContext.miniApps = options.miniApps;
       wrapper.bindDeliveryRun = (getRunId) => { runIdSlot.current = getRunId; wrapper.deliveryRunId = getRunId; };
 
       wrapper.subscribeEvents();
 
       return wrapper;
     } catch (err) {
-      return new BrowserAgentSession(null, err instanceof Error ? err.message : String(err), callbacks, null, undefined, null, rpc, options?.memberId);
+      return new BrowserAgentSession(null, err instanceof Error ? err.message : String(err), callbacks, null, undefined, null, rpc);
     }
   }
 
@@ -1401,7 +1399,7 @@ if(required.includes(key))candidates.set(key,attachment);
   prepareRealtimeBrowserInput(text: string, context?: PageContext): void {
     this.activeGoal = text;
     this.activeGoalPage = context ? {tabId: context.tabId, url: context.url} : null;
-    this.rpc?.setPageTarget(this.memberId, context?.tabId ?? null);
+    this.rpc?.setPageTarget(undefined, context?.tabId ?? null);
   }
 
   async togglePageTranslation(context: PageContext): Promise<void> {
@@ -1510,7 +1508,7 @@ if(required.includes(key))candidates.set(key,attachment);
             const result=await this.invokeDisplayTool(this.session!,name,args,stop,current,id=>{
               toolCallId=id;
 
-              if(name==='fill')this.rpc?.prepareFillReadback?.(id,this.memberId);
+              if(name==='fill')this.rpc?.prepareFillReadback?.(id);
             }, identity?.pageTranslationControl === true);
 
             await recover();
@@ -1653,7 +1651,7 @@ return;}
       this.mainEffort.reset(session.model);
       this.activeGoal=text;
       this.activeGoalPage=context?{tabId:context.tabId,url:context.url}:null;
-      this.rpc?.setPageTarget?.(this.memberId, context?.tabId ?? this.rpc.getPageTarget?.(this.memberId) ?? null);
+      this.rpc?.setPageTarget?.(undefined, context?.tabId ?? this.rpc.getPageTarget?.() ?? null);
       const task = this.conversationSnapshot();
       this.runTrace.begin(text, context, this.modelName(), {
         runId: task?.runId,
@@ -1745,7 +1743,7 @@ return;}
     this.savedOpenRun = this.deliveryRunId();
     const started = Date.now();
     const results = await Promise.all(saved.urls.map(url => Promise.race([
-      (this.rpc!.call("open_tab", { url }, 15_000, this.memberId, undefined, epoch) as Promise<{ tabId?: unknown }>)
+      (this.rpc!.call("open_tab", { url }, 15_000, undefined, undefined, epoch) as Promise<{ tabId?: unknown }>)
         .then(data => typeof data?.tabId === "number" ? "opened" as const : "failed" as const, () => "failed" as const),
       new Promise<"loading">(done => setTimeout(() => done("loading"), 1_500)),
     ]).then(state => ({ url, state }))));
@@ -1788,7 +1786,7 @@ return;}
   }
 
   private async readOpenTabsForPrompt(context: PageContext | undefined): Promise<string | null> {
-    if (!this.rpc || this.memberId) return null;
+    if (!this.rpc) return null;
 
     try {
       const warmTabs = this.warmedObservation && context?.tabId === this.warmedObservation.tabId && context.url === this.warmedObservation.url && Date.now() - this.warmedObservation.at < 5_000
@@ -2068,7 +2066,7 @@ return;}
   }
 
   private learnedOperationWriteGuard(intent: RegExp, signal: AbortSignal | undefined): () => boolean {
-    if (this.memberId || !intent.test(this.activeGoal ?? "")) throw new Error("用户这一句没有明确要求保存或删除网站做法，没有改动。");
+    if (!intent.test(this.activeGoal ?? "")) throw new Error("用户这一句没有明确要求保存或删除网站做法，没有改动。");
     const runId = this.deliveryRunId(), epoch = this.controlEpoch;
     this.learnedOperationWriteRun = runId;
 
@@ -2653,7 +2651,7 @@ return;}
     this.pageChangeTally = { attempts: 0, changes: 0 };
     this.activeGoal = snapshot.goal;
     this.activeGoalPage=context?{tabId:context.tabId,url:context.url}:null;
-    this.rpc.setPageTarget?.(this.memberId, context.tabId);
+    this.rpc.setPageTarget?.(undefined, context.tabId);
     this.runTrace.begin(snapshot.goal, context, this.modelName());
     this.runTrace.record("restart_resume", { originalRunId: snapshot.runId, resultState: snapshot.resultState });
     const latestInput = snapshot.recoveryInput?.requirements.at(-1);
@@ -3058,7 +3056,7 @@ return this.displayWork?.catch(()=>{})??Promise.resolve();}
       if (epoch !== this.controlEpoch || this.pendingHandback?.epoch !== epoch) return;
       this.hold.releaseToAgent();
       if (this.rpc) {
-        const copies = await this.copiedFields.check(this.rpc, this.copyScope(), this.memberId, () => epoch === this.controlEpoch && this.pendingHandback?.epoch === epoch, true);
+        const copies = await this.copiedFields.check(this.rpc, this.copyScope(), () => epoch === this.controlEpoch && this.pendingHandback?.epoch === epoch, true);
         if (copies.length) this.runTrace.record('copy_rebase', { copies });
       }
       if (epoch !== this.controlEpoch || this.pendingHandback?.epoch !== epoch) return;
@@ -3253,7 +3251,7 @@ return this.displayWork?.catch(()=>{})??Promise.resolve();}
             toolCallId: event.toolCallId,
             name: event.toolName,
             isError: event.isError,
-            resultText: ['task_goals','capture_page_material'].includes(event.toolName)&&!event.isError ? '任务目标与来源材料已更新。' : firstText(event.result),
+            resultText: firstText(event.result),
             executionFact: this.rpc?.getExecutionFact(event.toolCallId),
             ...(failureReason ? { reason: failureReason } : {}),
             ...(heldReason ? { heldReason } : {}),
@@ -3371,7 +3369,7 @@ return this.displayWork?.catch(()=>{})??Promise.resolve();}
 
   private tryNudgeUnactedNarration(event: Extract<Parameters<Parameters<AgentLoop["subscribe"]>[0]>[0], { type: "agent_end" }>): boolean {
     const runId = this.deliveryRunId();
-    if (this.memberId || this.goalRepair || this.inRunGuard || this.expectedStoppedAgentEnd || this.pendingToolFailure || this.hold.isHeld()) return false;
+    if (this.goalRepair || this.inRunGuard || this.expectedStoppedAgentEnd || this.pendingToolFailure || this.hold.isHeld()) return false;
     if (!this.session || !this.activeGoal || !runId || this.narrationNudgedRun === runId || lastAssistantError(event.messages)) return false;
     const lastText = finalAssistantText(event.messages);
     const lastAssistant = [...event.messages].reverse().find(message => message.role === "assistant") as { stopReason?: unknown; content?: unknown } | undefined;
@@ -3412,7 +3410,7 @@ return this.displayWork?.catch(()=>{})??Promise.resolve();}
   private goalCheckEligible(messages: ReadonlyArray<{ role: string; content?: unknown }>): boolean {
     const continuation = this.conversationSnapshot()?.continuation;
     if (continuation && !['RUNNING','VERIFYING'].includes(continuation.state)) return false;
-    if (this.memberId || !this.session || !this.modelRuntime || !this.activeGoal) return false;
+    if (!this.session || !this.modelRuntime || !this.activeGoal) return false;
 
     if (this.expectedStoppedAgentEnd || this.pendingToolFailure || this.hold.isHeld() || lastAssistantError(messages)) return false;
     const snapshot = this.conversationSnapshot();
@@ -3501,7 +3499,7 @@ return this.displayWork?.catch(()=>{})??Promise.resolve();}
       if (knownPageNow !== undefined) {
         input.pageNow = knownPageNow;
       } else {
-        const tabId = this.rpc?.getPageTarget?.(this.memberId) ?? null;
+        const tabId = this.rpc?.getPageTarget?.() ?? null;
         const page = tabId !== null && this.rpc ? await (this.rpc.call("snapshot", { tabId }, 4_000) as Promise<{ text?: unknown }>).catch(() => null) : null;
         input.pageNow = typeof page?.text === "string" ? page.text : "";
       }
@@ -3546,12 +3544,12 @@ return this.displayWork?.catch(()=>{})??Promise.resolve();}
         try {
           let referencePage = pageText;
           if (readTabId !== tabId) {
-            const fresh = await this.rpc!.call('snapshot', { tabId: readTabId }, 4_000, this.memberId);
+            const fresh = await this.rpc!.call('snapshot', { tabId: readTabId }, 4_000);
             referencePage = fresh && typeof fresh === 'object' && 'text' in fresh && typeof fresh.text === 'string' ? fresh.text : '';
             if (!current()) return null;
           }
           if (/^@/.test(target) && (!/^@\d+$/.test(target) || !referencePage.includes(`[ref=${target.slice(1)}]`))) return unreadable();
-          const value = await this.rpc!.call('read_element', { tabId: readTabId, target }, 4_000, this.memberId);
+          const value = await this.rpc!.call('read_element', { tabId: readTabId, target }, 4_000);
           const evidence = goalReadEvidence(value);
           if (evidence === null) return unreadable();
           const data = redactCredentialText(evidence);
@@ -3574,7 +3572,7 @@ return this.displayWork?.catch(()=>{})??Promise.resolve();}
     let freshPage = checkInput.page;
     if (needsPageReread && tabId !== null && this.rpc && current()) {
       try {
-        const fresh = await this.rpc.call('snapshot', { tabId }, 4_000, this.memberId);
+        const fresh = await this.rpc.call('snapshot', { tabId }, 4_000);
         if (!fresh || typeof fresh !== 'object' || !('text' in fresh) || typeof fresh.text !== 'string'
           || !('url' in fresh) || typeof fresh.url !== 'string' || (endedOn && fresh.url !== endedOn)) {
           readFailed = true;
@@ -3644,7 +3642,7 @@ return this.displayWork?.catch(()=>{})??Promise.resolve();}
     let verdict: GoalVerdict | null = null;
     let model: Parameters<typeof checkGoal>[1] | null = null;
     let checkInput: GoalCheckInput | null = null;
-    const tabId = this.rpc?.getPageTarget?.(this.memberId) ?? null;
+    const tabId = this.rpc?.getPageTarget?.() ?? null;
     let endedOn = "";
     let pageNow: string | null = null;
     let copyPolicyUnavailable = false;
@@ -3708,7 +3706,7 @@ return this.displayWork?.catch(()=>{})??Promise.resolve();}
         const sessionId = `${this.session!.sessionId}-goal-check`;
         const intent = this.copiedFields.has(this.copyScope()) ? (await this.copyIntentForRequest(true)).mode : null;
         if (!current()) { letGo(); return; }
-        const copies = this.rpc && intent !== 'change' && intent !== 'consume' && intent !== 'unavailable' ? await this.copiedFields.check(this.rpc, this.copyScope(), this.memberId, current) : [];
+        const copies = this.rpc && intent !== 'change' && intent !== 'consume' && intent !== 'unavailable' ? await this.copiedFields.check(this.rpc, this.copyScope(), current) : [];
         if (copies.length) this.runTrace.record("copy_check", { copies });
         copyPolicyUnavailable = intent === 'unavailable';
         checkInput = inputFor(copies);
@@ -3882,14 +3880,14 @@ return this.displayWork?.catch(()=>{})??Promise.resolve();}
   }
 
   userAskedToOpen(): boolean {
-    return !this.memberId && OPEN_INTENT.test(this.activeGoal ?? "");
+    return OPEN_INTENT.test(this.activeGoal ?? "");
   }
 
   private async showOpenedPage(): Promise<void> {
     const runId = this.deliveryRunId();
-    const working = this.rpc?.getPageTarget?.(this.memberId) ?? null;
+    const working = this.rpc?.getPageTarget?.() ?? null;
 
-    if (this.memberId || this.expectedStoppedAgentEnd || this.hold.isHeld() || this.openedTabs.runId !== runId || working === null || !this.openedTabs.ids.has(working) || !OPEN_INTENT.test(this.activeGoal ?? "")) return;
+    if (this.expectedStoppedAgentEnd || this.hold.isHeld() || this.openedTabs.runId !== runId || working === null || !this.openedTabs.ids.has(working) || !OPEN_INTENT.test(this.activeGoal ?? "")) return;
     const front = await (this.rpc!.call("get_active_tab", {}, 2_000) as Promise<{ tab?: { id?: unknown } | null } | null>).then(data => (typeof data?.tab?.id === "number" ? data.tab.id : null), () => null);
     const start = this.activeGoalPage?.tabId ?? null;
 
@@ -4061,7 +4059,7 @@ return this.displayWork?.catch(()=>{})??Promise.resolve();}
       name,
       target: rawTarget ? normalizeResultTarget(rawTarget) : null,
       tabId: read.tabId ?? (typeof params?.tabId === "number" ? params.tabId : null),
-      workingTab: params?.tabId === undefined||read.tabId!==null&&read.tabId===this.rpc?.getPageTarget?.(this.memberId),
+      workingTab: params?.tabId === undefined||read.tabId!==null&&read.tabId===this.rpc?.getPageTarget?.(),
       ...(read.url?{url:read.url}:{}),
       ...(read.title?{title:read.title}:{}),
       text: truncated ? visible.text.slice(0, RESULT_OBSERVATION_TEXT_MAX) : visible.text,

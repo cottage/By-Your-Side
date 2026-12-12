@@ -37,7 +37,7 @@ export class CopiedFields {
     this.fields.set(key, { id, proof });
   }
 
-  async check(rpc: ToolRpc, scope: string, memberId: string | undefined, current: () => boolean, rebase = false): Promise<CopyCheck[]> {
+  async check(rpc: ToolRpc, scope: string, current: () => boolean, rebase = false): Promise<CopyCheck[]> {
     this.useScope(scope);
     const entries = [...this.fields.values()];
     const results: CopyCheck[] = this.overflow ? [{id:'copy-overflow',status:'unknown'}] : [];
@@ -51,7 +51,7 @@ export class CopiedFields {
         const data: unknown = await rpc.call('read_element', {
           tabId: proof.tabId, target, properties: ['value'],
           copyRead: { documentId: proof.documentId, deadline, nodeIdentity: { kind: 'ax', backendNodeId: proof.backendNodeId } },
-        }, deadline - Date.now(), memberId);
+        }, deadline - Date.now());
         if (!current() || !data || typeof data !== 'object') continue;
         const field = data as Record<string, unknown>;
         const node = field.nodeIdentity as Record<string, unknown> | undefined;
