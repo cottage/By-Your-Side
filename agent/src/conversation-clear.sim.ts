@@ -146,3 +146,91 @@ test("clearAll wipes dispatcher receipts so replayState does not resurrect delet
   );
   manager.dispose();
 });
+
+test("streaming text deltas do not trigger redundant task result persistence in ConversationManager pump", async () => {
+  let persistCalls = 0;
+  let pumpEmit!: (msg: ServerMessage) => void;
+
+  const manager = new ConversationManager(
+    async (id, emit) => {
+      pumpEmit = emit;
+      const base = fakeRuntime(id, [], []);
+      return {
+        ...base,
+        session: {
+          ...base.session,
+          persistTaskResults: () => {
+            persistCalls += 1;
+          },
+        },
+      } as never;
+    },
+    () => {},
+  );
+
+  await manager.ensureDefault();
+  persistCalls = 0;
+
+  pumpEmit({ type: "agent_event", event: { kind: "agent_start" } });
+  for (let i = 0; i < 20; i++) {
+    pumpEmit({ type: "agent_event", event: { kind: "text_delta", delta: `块${i}` } });
+    pumpEmit({ type: "agent_event", event: { kind: "thinking_delta", delta: `思${i}` } });
+  }
+
+  assert.equal(persistCalls, 1, "agent_start 后连续收到流式 delta 不应重复触发 persistTaskResults");
+  manager.dispose();
+});
+
+test("clearAll aborts active reading requests so cleared threads stop streaming", async () => {
+  const emitted: ServerMessage[] = [];
+  let readingSignal: AbortSignal | undefined;
+  let releaseReading!: () => void;
+  const readingGate = new Promise<void>((resolve) => { releaseReading = resolve; });
+
+  const manager = new ConversationManager(
+    async (id) => {
+      const base = fakeRuntime(id, [], []);
+      return {
+        ...base,
+        session: {
+          ...base.session,
+          answerReading: async (_transcript: unknown, signal: AbortSignal, onText: (t: string) => void) => {
+            readingSignal = signal;
+            onText("前半句");
+            await readingGate;
+            onText("清空后不应发出的后半句");
+            return "清空后不应发出的后半句";
+          },
+        },
+      } as never;
+    },
+    (msg) => emitted.push(msg),
+  );
+
+  await manager.ensureDefault();
+  const running = manager.handleMessage({
+    type: "reading_request",
+    requestId: "read-1",
+    transcript: {
+      threadId: "thread-1",
+      source: { title: "页", url: "https://example.com", text: "原文", surrounding: "", truncated: false, tabId: 1 },
+      turns: [{ question: "解释", answer: "", state: "pending" }],
+    },
+  });
+
+  await new Promise((done) => setTimeout(done, 10));
+  assert.equal(readingSignal?.aborted, false);
+
+  await manager.clearAll();
+  assert.equal(readingSignal?.aborted, true, "clearAll 必须立即中止在途划词阅读请求");
+
+  const countAfterClear = emitted.length;
+  releaseReading();
+  await running;
+
+  const leaked = emitted.slice(countAfterClear).some(
+    (m) => m.type === "reading_event" && m.text.includes("清空后不应发出"),
+  );
+  assert.equal(leaked, false, "clearAll 后旧阅读流不能再向外推送内容");
+  manager.dispose();
+});
