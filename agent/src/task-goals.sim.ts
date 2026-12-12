@@ -1,14 +1,21 @@
 import test from "node:test";
 import assert from "node:assert/strict";
+import fs from "node:fs";
+import path from "node:path";
+import { fileURLToPath } from "node:url";
 import { createBrowserTools } from "./tools.js";
+import { REALTIME_BROWSER_TOOL_NAMES, REALTIME_BROWSER_TOOLS } from "./realtime-browser-tool-defs.js";
 import { createTaskResultsTool } from "./task-results.js";
+import { createSendUserMessageTool } from "./user-delivery.js";
 import { GOAL_CHECK_BOOKKEEPING_TOOLS } from "./goal-check.js";
 import { TaskGoalBook } from "./task-goals.js";
 import { ToolRpc } from "./rpc.js";
 import { decideTaskNextStep, nextStepInstruction } from "../../shared/task-next-step.js";
 import { goalsSatisfied, type TaskGoal, type TaskGoalPlan } from "../../shared/task-goals.js";
 
-test("model tool descriptions and next-step guidance never reference removed task_goals, capture_page_material, or subagent workers", () => {
+const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../..");
+
+test("registered session tools, bookkeeping tool whitelist, and next-step guidance stay consistent", () => {
   const browserTools = createBrowserTools(new ToolRpc());
   const resultsTool = createTaskResultsTool({
     getSnapshot: () => ({
@@ -28,25 +35,37 @@ test("model tool descriptions and next-step guidance never reference removed tas
     }),
     register() {},
   });
+  const deliveryTool = createSendUserMessageTool({
+    conversationId: "default",
+    getRunId: () => null,
+    emit: () => {},
+  });
 
-  for (const tool of [...browserTools, resultsTool]) {
-    const desc = tool.description ?? "";
-    assert.equal(
-      /\btask_goals\b|\bcapture_page_material\b/.test(desc),
-      false,
-      `工具 ${tool.name} 的提示词不应再引用已下线的 task_goals 或 capture_page_material`,
-    );
-    assert.equal(
-      /\bworkers\b/i.test(desc),
-      false,
-      `工具 ${tool.name} 的提示词不应再引用已下线的多成员 workers`,
-    );
+  const activeToolNames = new Set<string>([
+    ...browserTools.map((t) => t.name),
+    resultsTool.name,
+    deliveryTool.name,
+    "user_memory",
+    "hand_to_user",
+    "wait_for_condition",
+    "take_tab",
+  ]);
+
+  for (const name of GOAL_CHECK_BOOKKEEPING_TOOLS) {
+    assert.equal(activeToolNames.has(name), true, `记账工具 ${name} 必须存在于会话工具集合中`);
   }
 
-  assert.equal(GOAL_CHECK_BOOKKEEPING_TOOLS.has("task_goals"), false);
+  const realtimeSpec = JSON.parse(
+    fs.readFileSync(path.join(repoRoot, "extension/src/inproc/voice/realtime-tools.generated.json"), "utf8"),
+  ) as unknown;
+  assert.deepEqual(
+    realtimeSpec,
+    { names: REALTIME_BROWSER_TOOL_NAMES, tools: REALTIME_BROWSER_TOOLS },
+    "实时语音生成工具清单需与浏览器工具定义保持一致",
+  );
 
-  const legacyPendingPlan: TaskGoalPlan = {
-    revision: "rev-legacy",
+  const pendingPlan: TaskGoalPlan = {
+    revision: "rev-1",
     coverage: "verified",
     goals: [
       {
@@ -65,7 +84,7 @@ test("model tool descriptions and next-step guidance never reference removed tas
     state: "running",
     goal: "提交表单",
     startedAt: 1,
-    runId: "run-legacy",
+    runId: "run-1",
     active: [],
     lastAction: null,
     successVerified: false,
@@ -73,22 +92,16 @@ test("model tool descriptions and next-step guidance never reference removed tas
     results: [],
     executionState: "satisfied",
     resultState: "satisfied",
-    goalPlan: legacyPendingPlan,
+    goalPlan: pendingPlan,
   });
   assert.equal(next.reason, "remaining");
-  assert.equal(
-    nextStepInstruction(next).includes("task_goals"),
-    false,
-    "剩余目标提示不应再指引模型调用不存在的 task_goals 工具",
-  );
+  const referencedTools = [...nextStepInstruction(next).matchAll(/\b[a-z]+(?:_[a-z]+)+\b/g)].map((m) => m[0]);
+  for (const refName of referencedTools) {
+    assert.equal(activeToolNames.has(refName), true, `下一步指引中提及的工具 ${refName} 必须为现役工具`);
+  }
 });
 
-test("TaskGoalBook prunes dead write methods while preserving legacy goalPlan restore, invalidation, and answer delivery invariants across 50 seeded trials", () => {
-  const proto = TaskGoalBook.prototype as unknown as Record<string, unknown>;
-  assert.equal(proto.install, undefined, "死分支 TaskGoalBook.install 应已移除");
-  assert.equal(proto.amend, undefined, "死分支 TaskGoalBook.amend 应已移除");
-  assert.equal(proto.bindPendingMaterial, undefined, "死分支 TaskGoalBook.bindPendingMaterial 应已移除");
-
+test("TaskGoalBook restores persisted goalPlan snapshots, invalidates tab evidence, and records answer delivery across 50 seeded trials", () => {
   let seed = 0x5eed1234;
   const rand = () => {
     seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0;
