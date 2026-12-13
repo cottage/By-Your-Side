@@ -30,6 +30,7 @@ import { isSubscriptionKey, PTT_SPEAK_RESULT, PTT_SPEECH_KEY } from "../shared/p
 import { OPEN_THREADS_KEY } from "../sidepanel/open-threads.js";
 import { ATTENTION_CUES_KEY, isCuesOn } from "../shared/cues.js";
 import { DEFAULT_SEND_SHORTCUT, parseSendShortcut, SEND_SHORTCUT_KEY, sendShortcutOptions, type SendShortcut } from "../../../shared/send-shortcut.js";
+import { DEFAULT_POINT_SHORTCUT, formatPointShortcut, isDefaultPointShortcut, parsePointShortcut, POINT_SHORTCUT_KEY, recordPointShortcut, type PointShortcut } from "../../../shared/point-mode.js";
 import { CUSTOM_PERSONA_MAX_CHARS, DEFAULT_STEP_VOICE, GPT_LIVE_MODEL, isStepVoice, ORB_STYLE_STORAGE_KEY, ORB_STYLES, parseOrbStyle, parseVoicePersona, STEP_VOICE_STORAGE_KEY, STEP_VOICES, VOICE_PERSONA_STORAGE_KEY, VOICE_PERSONAS, type OrbStyle, type VoicePersona } from "../../../shared/voice.js";
 import { syncColorScheme, syncColorTone } from "../shared/color-tone.js";
 import { renderSettings } from "./view.js";
@@ -1906,11 +1907,83 @@ const attentionCues = $<HTMLInputElement>("attention-cues");
 bindToggle(selectionBar, SELECTION_BAR_KEY);
 bindToggle(readingAloud, READING_ALOUD_KEY);
 
-void chrome.commands.getAll().then((commands) => {
-  const shortcut = commands.find((c) => c.name === "ask-selection")?.shortcut;
-  $("ask-shortcut-note").textContent = shortcut ? `关掉后按 ${shortcut} 或右键「问 By Your Side」仍然可用。`
-    : "关掉后右键「问 By Your Side」仍然可用。快捷键还没有设置，可以在 chrome://extensions/shortcuts 里给「问选中的文字」设一个。";
-});
+(() => {
+  const desc = $("point-shortcut-desc");
+  const changeBtn = $<HTMLButtonElement>("point-shortcut-change");
+  const resetBtn = $<HTMLButtonElement>("point-shortcut-reset");
+  let current: PointShortcut = { ...DEFAULT_POINT_SHORTCUT };
+  let listening = false;
+
+  const show = (note?: string) => {
+    const label = formatPointShortcut(current, navigator.platform);
+    desc.textContent = note ?? `当前按 ${label}：没选中文字时进入网页指认，选中文字时直接提问。`;
+    changeBtn.textContent = listening ? "取消" : "改快捷键";
+    resetBtn.hidden = listening || isDefaultPointShortcut(current);
+    $("ask-shortcut-note").textContent = `关掉后按 ${label} 或右键「问 By Your Side」仍然可用。`;
+  };
+
+  const onKey = (event: KeyboardEvent) => {
+    event.preventDefault();
+    event.stopPropagation();
+
+    if (event.key === "Escape" && !event.metaKey && !event.ctrlKey && !event.altKey) {
+      stop();
+
+      return;
+    }
+
+    const recorded = recordPointShortcut(event, navigator.platform);
+    if (!recorded) return;
+
+    if (!recorded.ok) {
+      show(recorded.error);
+
+      return;
+    }
+
+    current = recorded.shortcut;
+    void chrome.storage.local.set({ [POINT_SHORTCUT_KEY]: current }).then(
+      () => stop(`已改成 ${formatPointShortcut(current, navigator.platform)}，打开着的网页马上生效。`),
+      () => stop("快捷键没有存上，请再试一次。"),
+    );
+  };
+
+  function stop(note?: string): void {
+    listening = false;
+    removeEventListener("keydown", onKey, true);
+    show(note);
+  }
+
+  changeBtn.addEventListener("click", () => {
+    if (listening) {
+      stop();
+
+      return;
+    }
+
+    listening = true;
+    addEventListener("keydown", onKey, true);
+    show("请按下新的组合键（例如 ⌥/ 或 ⌥空格），按 Esc 取消。");
+  });
+
+  resetBtn.addEventListener("click", () => {
+    current = { ...DEFAULT_POINT_SHORTCUT };
+    void chrome.storage.local.set({ [POINT_SHORTCUT_KEY]: current }).then(
+      () => stop(`已恢复默认 ${formatPointShortcut(current, navigator.platform)}，打开着的网页马上生效。`),
+      () => stop("没有存上，请再试一次。"),
+    );
+  });
+
+  addEventListener("blur", () => {
+    if (listening) stop();
+  });
+
+  show();
+  void chrome.storage.local.get(POINT_SHORTCUT_KEY).then((got) => {
+    current = parsePointShortcut(got[POINT_SHORTCUT_KEY]);
+    if (!listening) show();
+  }, () => {});
+})();
 
 bindToggle(nudgeToggle, NUDGE_KEY);
 bindToggle($<HTMLInputElement>("browse-habits"), BROWSE_ON_KEY, renderBrowseState);

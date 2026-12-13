@@ -68,7 +68,7 @@ import { AttachmentsManager } from "./attachments.js";
 import { MaterialsTray, type TrayRemoval } from "./materials-tray.js";
 import { hideTabIdsInHtml } from "./tab-id-text.js";
 import { fileChip, fileMeta } from "./file-chip.js";
-import { currentCircleSet, revealCircle } from "./circle-select.js";
+import { DEFAULT_POINT_SHORTCUT, formatPointShortcut, parsePointShortcut, POINT_SHORTCUT_KEY } from "../../../shared/point-mode.js";
 import { LEAD_SESSION_ID, isLeadSession, parseServerMessage } from "../../../shared/protocol.js";
 import { checkNoteForUser, evidenceLine, mergeEvidence, nextWorkingTab, readbackKey } from "./claim-hold.js";
 import type { AgentRunState, AgentUiEvent, Attachment, FieldReadback, ClientMessage, ConversationSummary, HeldReason, ModelConnectionIdentity, ModelOption, PageContext, ServerMessage, TeamView } from "../../../shared/protocol.js";
@@ -128,54 +128,6 @@ const isApplyingHistory = () => historyMode !== "live";
 
 let citationRequestPending = false;
 
-let circleRefs: { conversationId: string; target: { tabId: number; set: number }; max: number } | null = null;
-
-function linkifyCircleRefs(answer: HTMLElement): void {
-  const refs = circleRefs;
-
-  if (!refs || refs.conversationId !== selectedConversationId || answer.querySelector(".circle-ref")) return;
-  const walker = document.createTreeWalker(answer, NodeFilter.SHOW_TEXT, { acceptNode: node => (node.parentElement?.closest("pre,code,button,a") ? NodeFilter.FILTER_REJECT : NodeFilter.FILTER_ACCEPT) });
-  const nodes: Text[] = [];
-
-  for (let node = walker.nextNode(); node; node = walker.nextNode()) if (node instanceof Text && /[①-⑨]/.test(node.data)) nodes.push(node);
-
-  for (const node of nodes) {
-    const parts = node.data.split(/([①-⑨])/);
-    const fragment = document.createDocumentFragment();
-
-    for (const part of parts) {
-      const n = part.length === 1 ? "①②③④⑤⑥⑦⑧⑨".indexOf(part) + 1 : 0;
-
-      if (n < 1 || n > refs.max) { if (part) fragment.append(part);
-
- continue; }
-
-      const button = document.createElement("button");
-      button.type = "button";
-      button.className = "circle-ref";
-      button.dataset.ref = String(n);
-      button.textContent = String(n);
-      button.title = `回到页面上的第 ${n} 圈`;
-      button.onclick = () => void revealCircle(refs.target, n).then((ok) => {
-        const shown = button.nextElementSibling?.classList.contains("circle-ref-gone") ? button.nextElementSibling : null;
-
-        if (ok) { shown?.remove();
-
- return; }
-
-        if (shown) return;
-        const gone = document.createElement("span");
-        gone.className = "circle-ref-gone";
-        gone.textContent = "原处已变化";
-        button.after(gone);
-      });
-      fragment.append(button);
-    }
-
-    node.replaceWith(fragment);
-  }
-}
-
 const pageRefWaits = new Map<string, (value: string[] | boolean) => void>();
 
 function askPageRefs<T extends string[] | boolean>(message: PanelToBg & { id: string }): Promise<T> {
@@ -211,7 +163,6 @@ function attachAnswerActions(answer: HTMLElement, delivered?: UserDelivery): voi
   const run = currentRun ?? lastRun;
 
   if (run) attachSkillUndo(run, answer);
-  linkifyCircleRefs(answer);
   memoryInline.adoptUsedLine(answer);
   placeTaskCardAfter(answer);
   syncAnswerTime(answer);
@@ -354,9 +305,9 @@ app.innerHTML = `
         <span class="action-menu-item-icon" data-icon="camera"></span>
         <span class="action-menu-item-label">页面截图</span>
       </button>
-      <button type="button" role="menuitem" tabindex="-1" class="action-menu-item pressable" id="menu-action-region" title="在网页上圈出想问的地方，可以圈好几处（Esc 退出）">
+      <button type="button" role="menuitem" tabindex="-1" class="action-menu-item pressable" id="menu-action-region" title="在网页上指选表格、拉框圈图片或连点两处填表（Esc 退出）">
         <span class="action-menu-item-icon" data-icon="region"></span>
-        <span class="action-menu-item-label">圈出来问 <span class="action-menu-item-key" id="region-key">⌘⇧S</span></span>
+        <span class="action-menu-item-label">去网页指一下 <span class="action-menu-item-key" id="region-key">${formatPointShortcut(DEFAULT_POINT_SHORTCUT, navigator.platform)}</span></span>
       </button>
       <hr />
       <div role="group" aria-labelledby="marginalia-menu-label">
@@ -575,6 +526,18 @@ const attachmentsStrip = document.getElementById("attachments-strip") as HTMLEle
 const attachBtn = document.getElementById("attach-btn") as HTMLButtonElement;
 
 const attachMenu = document.getElementById("attach-menu") as HTMLElement;
+
+(() => {
+  const regionKey = document.getElementById("region-key");
+  if (!regionKey) return;
+  const apply = (raw: unknown) => {
+    regionKey.textContent = formatPointShortcut(parsePointShortcut(raw), navigator.platform);
+  };
+  void chrome.storage.local.get(POINT_SHORTCUT_KEY).then((got) => apply(got[POINT_SHORTCUT_KEY]), () => {});
+  chrome.storage.onChanged.addListener((changes, area) => {
+    if (area === "local" && POINT_SHORTCUT_KEY in changes) apply(changes[POINT_SHORTCUT_KEY]!.newValue);
+  });
+})();
 
 document.getElementById("composer-bar")!.addEventListener("mousedown", (event) => {
   if (event.button !== 0 || !(event.target instanceof Element) || event.target.closest("button")) return;
@@ -5876,10 +5839,6 @@ function sendInput(quick?: string, quickPage?: PageContext): boolean {
 
   const clientAttachments = pendingAtts.length > 0 ? pendingAtts : undefined;
   const conversation = selectedConversationId;
-  const circled = pendingAtts.flatMap(att => (att.type === "image" && att.circle ? [att.circle] : []));
-  const circleSet = currentCircleSet();
-
-  if (circled.length && circleSet) circleRefs = { conversationId: conversation, target: circleSet, max: Math.max(...circled) };
 
   const request = {
     requestId: crypto.randomUUID(),

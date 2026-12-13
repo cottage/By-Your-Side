@@ -2,13 +2,17 @@ import {
   evaluateCursorPrivacy,
   needsCursorScreenshot,
   sanitizeCursorAnswer,
+  sanitizeCursorFills,
   type CursorAskClientMessage,
   type CursorAskResult,
+  type CursorFieldFill,
+  type CursorFormField,
   type CursorHoverInfo,
+  type CursorPointTarget,
 } from "../../../shared/cursor-ask.js";
 import type { PageContext } from "../../../shared/protocol.js";
 
-const REQUEST_TIMEOUT_MS = 22_000;
+const REQUEST_TIMEOUT_MS = 24_000;
 
 interface Dependencies {
   send: (message: CursorAskClientMessage) => boolean;
@@ -24,12 +28,23 @@ interface SnapshotProbe {
   visibleTextSample: string;
 }
 
+interface CropRegion {
+  x: number;
+  y: number;
+  width: number;
+  height: number;
+  viewportWidth: number;
+  viewportHeight: number;
+}
+
 export interface CursorAskUiReply {
   ok: boolean;
   needsConsent?: boolean;
   reason?: string;
-  action?: "answer" | "task";
+  action?: "answer" | "fill" | "task";
+  lead?: string;
   reply?: string;
+  fills?: CursorFieldFill[];
   pointedRef?: string | null;
   pointedRect?: { x: number; y: number; width: number; height: number } | null;
   label?: string | null;
@@ -47,6 +62,94 @@ function normalizeHover(raw: unknown): CursorHoverInfo {
     text: typeof h.text === "string" ? h.text.slice(0, 200) : "",
     ...(typeof h.label === "string" && h.label.trim() ? { label: h.label.trim().slice(0, 100) } : {}),
   };
+}
+
+function normalizeFormFields(raw: unknown): CursorFormField[] {
+  if (!Array.isArray(raw)) return [];
+  const out: CursorFormField[] = [];
+
+  for (const item of raw.slice(0, 30)) {
+    if (!item || typeof item !== "object") continue;
+    const f = item as Record<string, unknown>;
+    const fieldId = typeof f.fieldId === "string" ? f.fieldId.slice(0, 40) : "";
+    const label = typeof f.label === "string" ? f.label.slice(0, 120) : "";
+    const kind = f.kind === "select" || f.kind === "checkbox" ? f.kind : "text";
+    const currentValue = typeof f.currentValue === "string" ? f.currentValue.slice(0, 300) : "";
+    if (!fieldId) continue;
+    const options = Array.isArray(f.options)
+      ? f.options.filter((o): o is string => typeof o === "string").map((o) => o.slice(0, 120)).slice(0, 25)
+      : undefined;
+    out.push({ fieldId, label, kind, currentValue, ...(options?.length ? { options } : {}) });
+  }
+
+  return out;
+}
+
+function normalizeTargets(raw: unknown): CursorPointTarget[] {
+  if (!Array.isArray(raw)) return [];
+  const out: CursorPointTarget[] = [];
+
+  for (const item of raw.slice(0, 3)) {
+    if (!item || typeof item !== "object") continue;
+    const t = item as Record<string, unknown>;
+    const index = typeof t.index === "number" && Number.isFinite(t.index) ? Math.max(1, Math.min(3, Math.round(t.index))) : out.length + 1;
+    const kind = t.kind === "region" ? "region" : "block";
+    const label = typeof t.label === "string" && t.label.trim() ? t.label.trim().slice(0, 120) : kind === "region" ? "框选画面" : "网页区块";
+    const text = typeof t.text === "string" ? t.text.slice(0, 6000) : "";
+    const fields = normalizeFormFields(t.fields);
+    out.push({ index, kind, label, text, ...(fields.length ? { fields } : {}) });
+  }
+
+  return out;
+}
+
+function normalizeCropRegion(raw: unknown): CropRegion | null {
+  if (!raw || typeof raw !== "object") return null;
+  const r = raw as Record<string, unknown>;
+  const x = typeof r.x === "number" ? r.x : NaN;
+  const y = typeof r.y === "number" ? r.y : NaN;
+  const width = typeof r.width === "number" ? r.width : NaN;
+  const height = typeof r.height === "number" ? r.height : NaN;
+  const viewportWidth = typeof r.viewportWidth === "number" ? r.viewportWidth : NaN;
+  const viewportHeight = typeof r.viewportHeight === "number" ? r.viewportHeight : NaN;
+
+  if (![x, y, width, height, viewportWidth, viewportHeight].every(Number.isFinite)) return null;
+  if (width < 8 || height < 8 || viewportWidth < 40 || viewportHeight < 40) return null;
+
+  return { x, y, width, height, viewportWidth, viewportHeight };
+}
+
+async function cropCapturedDataUrl(dataUrl: string, region: CropRegion): Promise<string | undefined> {
+  try {
+    const blob = await (await fetch(dataUrl)).blob();
+    const bitmap = await createImageBitmap(blob);
+    const sx = bitmap.width / region.viewportWidth;
+    const sy = bitmap.height / region.viewportHeight;
+    const pad = 18;
+    const left = Math.max(0, Math.round((region.x - pad) * sx));
+    const top = Math.max(0, Math.round((region.y - pad) * sy));
+    const width = Math.max(16, Math.min(bitmap.width - left, Math.round((region.width + pad * 2) * sx)));
+    const height = Math.max(16, Math.min(bitmap.height - top, Math.round((region.height + pad * 2) * sy)));
+    const canvas = new OffscreenCanvas(width, height);
+    const ctx = canvas.getContext("2d");
+
+    if (!ctx) {
+      bitmap.close();
+
+      return undefined;
+    }
+
+    ctx.drawImage(bitmap, left, top, width, height, 0, 0, width, height);
+    bitmap.close();
+    const outBlob = await canvas.convertToBlob({ type: "image/jpeg", quality: 0.86 });
+    const buf = new Uint8Array(await outBlob.arrayBuffer());
+    let binary = "";
+    for (let i = 0; i < buf.length; i++) binary += String.fromCharCode(buf[i]!);
+
+    return btoa(binary);
+  } catch {
+    return undefined;
+  }
 }
 
 async function probeTab(tabId: number): Promise<SnapshotProbe> {
@@ -146,7 +249,7 @@ export function installCursorAsk(deps: Dependencies) {
     const url = tab.url ?? "";
 
     if (tabId === undefined || !/^https?:/.test(url)) {
-      return { ok: false, error: "当前页面暂不支持原地提问。" };
+      return { ok: false, error: "当前页面暂不支持原地指认。" };
     }
 
     const question = typeof raw.question === "string" ? raw.question.trim() : "";
@@ -156,20 +259,27 @@ export function installCursorAsk(deps: Dependencies) {
     }
 
     const hover = normalizeHover(raw.hover);
+    const targets = normalizeTargets(raw.targets);
+    const cropRegion = normalizeCropRegion(raw.cropRegion);
+    const scopedByUser = targets.length > 0;
     const allowSensitive = raw.allowSensitive === true;
 
-    let probe: SnapshotProbe;
+    let probe: SnapshotProbe = { snapshot: "", validRefs: [], hasPasswordInput: false, visibleTextSample: "" };
 
-    try {
-      probe = await probeTab(tabId);
-    } catch {
-      return { ok: false, error: "没能读取当前页面，请刷新后再试。" };
+    if (!scopedByUser) {
+      try {
+        probe = await probeTab(tabId);
+      } catch {
+        return { ok: false, error: "没能读取当前页面，请刷新后再试。" };
+      }
     }
 
+    const scopedText = targets.map((t) => t.text).join("\n").slice(0, 6000);
     const privacy = evaluateCursorPrivacy({
       url,
-      hasPasswordInput: probe.hasPasswordInput,
-      visibleTextSample: probe.visibleTextSample,
+      hasPasswordInput: scopedByUser ? raw.hasPasswordInScope === true : probe.hasPasswordInput,
+      visibleTextSample: scopedByUser ? scopedText : probe.visibleTextSample,
+      scopedByUser,
     });
 
     if (privacy.blocked && !allowSensitive) {
@@ -177,12 +287,17 @@ export function installCursorAsk(deps: Dependencies) {
     }
 
     let imageBase64: string | undefined;
+    const hasRegionTarget = Boolean(cropRegion) || targets.some((t) => t.kind === "region");
 
-    if (needsCursorScreenshot({ question, hover })) {
+    if (needsCursorScreenshot({ question, hover, hasRegionTarget })) {
       try {
-        const dataUrl = await chrome.tabs.captureVisibleTab(tab.windowId, { format: "jpeg", quality: 80 });
+        const dataUrl = await chrome.tabs.captureVisibleTab(tab.windowId, { format: "jpeg", quality: 84 });
 
-        if (dataUrl.startsWith("data:image/jpeg;base64,")) {
+        if (cropRegion) {
+          imageBase64 = await cropCapturedDataUrl(dataUrl, cropRegion);
+        }
+
+        if (!imageBase64 && dataUrl.startsWith("data:image/jpeg;base64,")) {
           imageBase64 = dataUrl.slice("data:image/jpeg;base64,".length);
         }
       } catch {
@@ -200,12 +315,29 @@ export function installCursorAsk(deps: Dependencies) {
       url,
       title: tab.title ?? "",
       hover,
-      snapshot: probe.snapshot.slice(0, 15_000),
+      snapshot: scopedByUser ? "" : probe.snapshot.slice(0, 15_000),
+      ...(targets.length ? { targets } : {}),
       ...(imageBase64 ? { imageBase64, imageMimeType: "image/jpeg" as const } : {}),
     });
 
     if (!result.ok) {
       return { ok: false, error: result.error || "这次没有问通，请重试。" };
+    }
+
+    if (result.action === "fill") {
+      const allowed = new Set(targets.flatMap((t) => (t.fields ?? []).map((f) => f.fieldId)));
+      const fills = sanitizeCursorFills(result.fills, allowed);
+
+      if (fills.length > 0) {
+        return {
+          ok: true,
+          action: "fill",
+          ...(result.lead ? { lead: result.lead } : {}),
+          reply: result.reply || `已填好 ${fills.length} 项内容，请核对后提交。`,
+          fills,
+          usedImage: Boolean(imageBase64),
+        };
+      }
     }
 
     if (result.action === "task") {
@@ -235,12 +367,22 @@ export function installCursorAsk(deps: Dependencies) {
     if (!markResult.marked && sanitized.ref) {
       const stripped = sanitizeCursorAnswer({ reply: sanitized.reply, ref: null, label: null, validRefs: new Set() });
 
-      return { ok: true, action: "answer", reply: stripped.reply, pointedRef: null, pointedRect: null, label: null, usedImage: Boolean(imageBase64) };
+      return {
+        ok: true,
+        action: "answer",
+        ...(result.lead ? { lead: result.lead } : {}),
+        reply: stripped.reply,
+        pointedRef: null,
+        pointedRect: null,
+        label: null,
+        usedImage: Boolean(imageBase64),
+      };
     }
 
     return {
       ok: true,
       action: "answer",
+      ...(result.lead ? { lead: result.lead } : {}),
       reply: sanitized.reply,
       pointedRef: markResult.marked ? sanitized.ref : null,
       pointedRect: markResult.marked ? markResult.rect : null,

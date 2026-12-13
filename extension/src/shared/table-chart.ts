@@ -113,6 +113,11 @@ function renderVerticalBars(plot: HTMLElement, table: SelectionTable, seriesInde
   const summary = summarizeSeries(data);
   plot.className = "plot";
   plot.replaceChildren();
+  const reduced = typeof matchMedia === "function" && matchMedia("(prefers-reduced-motion: reduce)").matches;
+  const numericVals = data.map((d) => d.value).filter((v): v is number => v !== null);
+  const allNonNeg = numericVals.length > 0 && numericVals.every((v) => v >= 0);
+  const totalSum = allNonNeg ? numericVals.reduce((acc, v) => acc + v, 0) : 0;
+  const targets: Array<{ bar: HTMLElement; px: number }> = [];
 
   for (let i = 0; i < data.length; i++) {
     const datum = data[i]!;
@@ -122,14 +127,36 @@ function renderVerticalBars(plot: HTMLElement, table: SelectionTable, seriesInde
     if (datum.value !== null && datum.value < 0) column.classList.add("is-neg");
     const valueEl = document.createElement("b");
     valueEl.textContent = datum.cell;
+
+    if (totalSum > 0 && datum.value !== null && datum.value > 0 && !datum.cell.includes("%")) {
+      valueEl.dataset.share = `${Math.round((datum.value / totalSum) * 100)}%`;
+    }
+
     const bar = document.createElement("i");
     const ratio = barMagnitudeRatio(datum.value, summary);
-    bar.style.height = `${ratio > 0 ? Math.max(4, Math.round(ratio * PLOT_HEIGHT)) : 0}px`;
+    const px = ratio > 0 ? Math.max(6, Math.round(ratio * PLOT_HEIGHT)) : 0;
+
+    if (reduced) {
+      bar.style.height = `${px}px`;
+    } else {
+      bar.style.height = "0px";
+      bar.style.transitionDelay = `${Math.min(i * 42, 210)}ms`;
+      targets.push({ bar, px });
+    }
+
     const name = document.createElement("span");
     name.textContent = datum.label;
     name.title = datum.label;
     column.append(valueEl, bar, name);
     plot.append(column);
+  }
+
+  if (targets.length) {
+    requestAnimationFrame(() => {
+      requestAnimationFrame(() => {
+        for (const item of targets) item.bar.style.height = `${item.px}px`;
+      });
+    });
   }
 }
 

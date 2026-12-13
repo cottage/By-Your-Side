@@ -1,6 +1,5 @@
 import { autoUpdate, computePosition, flip, inline, offset, shift, size } from "@floating-ui/dom";
 import { plainError } from "../../../shared/user-facing.js";
-import { installDragFeed } from "./drag-feed.js";
 import { installGhostHud } from "./ghost-hud.js";
 import { installMarginaliaTracker } from "./marginalia-tracker.js";
 import { installNudge } from "./nudge.js";
@@ -38,6 +37,7 @@ interface SelectionSnapshot {
   source: ReadingSource;
   range: Range | null;
   rect: DOMRect;
+  pointedBlock?: HTMLElement;
 }
 
 function selectionLocation(range: Range): string {
@@ -171,7 +171,7 @@ function contentBlockOf(range: Range | null): Element | null {
   const node = range.commonAncestorContainer;
   const parent = node instanceof Element ? node : node.parentElement;
 
-  return parent?.closest('p,li,pre,blockquote,h1,h2,h3,h4,h5,h6,dd,dt,figcaption,td') ?? null;
+  return parent?.closest('table,tr,p,li,pre,blockquote,h1,h2,h3,h4,h5,h6,dd,dt,figcaption,td,article,section') ?? null;
 }
 
 function paints(style: CSSStyleDeclaration): boolean {
@@ -377,7 +377,6 @@ function boot(): void {
   installSonarPinpoint();
   installMemoryMark();
 installPhase2Bridge();
-  installDragFeed();
   installMarginaliaTracker();
   installGhostHud();
   installNudge();
@@ -394,7 +393,7 @@ installPhase2Bridge();
   for (const type of ['keydown', 'keypress', 'keyup'] as const) host.addEventListener(type, event => event.stopPropagation());
   root.innerHTML = `<style>${ASK_STYLES}</style>
     <section class="surface" role="dialog" aria-label="划词阅读" hidden>
-      <div class="bar" role="toolbar" aria-label="划词"><button class="ctx" hidden></button><button class="ask" data-act="ask">问这段</button><button data-act="explain">解释</button><button data-prompt="translate">翻译</button><span class="sep" aria-hidden="true"></span><button class="icon more" data-act="more" data-tip="更多问法" aria-label="更多问法" aria-haspopup="menu" aria-expanded="false"></button><button class="icon dismiss" data-act="dismiss" data-tip="关闭" aria-label="关闭"></button></div>
+      <div class="bar" role="toolbar" aria-label="划词"><button class="ctx" hidden></button><button class="ask" data-act="ask">问这段</button><button data-act="explain">解释</button><button data-prompt="translate">翻译</button><button class="point-more" type="button" hidden>+ 再指一处</button><span class="sep" aria-hidden="true"></span><button class="icon more" data-act="more" data-tip="更多问法" aria-label="更多问法" aria-haspopup="menu" aria-expanded="false"></button><button class="icon dismiss" data-act="dismiss" data-tip="关闭" aria-label="关闭"></button></div>
       <div class="bar-tip" id="toolbar-tip" role="tooltip" hidden></div>
       <div class="head" hidden><strong class="title"></strong><button class="icon small" data-act="close" aria-label="收起" title="收起"></button></div>
       <div class="messages" tabindex="0" aria-label="阅读问答" hidden></div>
@@ -663,8 +662,8 @@ installPhase2Bridge();
       return;
     }
 
-    const live = anchor.range?.startContainer.isConnected ? anchor.range : null;
-    const r = live ? live.getBoundingClientRect() : anchor.rect;
+    const live = !anchor.pointedBlock && anchor.range?.startContainer.isConnected ? anchor.range : null;
+    const r = anchor.pointedBlock?.isConnected ? anchor.pointedBlock.getBoundingClientRect() : (live ? live.getBoundingClientRect() : anchor.rect);
     const lines = live ? [...live.getClientRects()].filter(line => line.width > 0 && line.height > 0) : [];
     const first = lines[0] ?? r;
     const last = lines.at(-1) ?? r;
@@ -705,7 +704,7 @@ installPhase2Bridge();
       return;
     }
 
-    const block = contentBlockOf(anchor.range);
+    const block = (anchor.pointedBlock?.isConnected ? anchor.pointedBlock : null) ?? contentBlockOf(anchor.range);
     const blockRect = block?.getBoundingClientRect();
     const cardWidth = surface.getBoundingClientRect().width || CARD_WIDTH;
     const roomy = !!blockRect && innerWidth - blockRect.right >= cardWidth + BESIDE_GAP + margin;
@@ -804,7 +803,14 @@ installPhase2Bridge();
   }
 
   function highlight(): void {
-    const range = (voice?.target ?? snapshot)?.range;
+    const active = voice?.target ?? snapshot;
+    if (active?.pointedBlock) {
+      highlights?.delete(highlightName);
+
+      return;
+    }
+
+    const range = active?.range;
 
     if (range && HighlightClass) {
       highlights?.set(highlightName, new HighlightClass(range));
@@ -831,6 +837,7 @@ installPhase2Bridge();
     const kept = shown && !!record && !record.turns.some(turn => CONTEXT_ACTIONS.some(action => action.attach && action.question === turn.question)) && notes.keep(record, snapshot?.range ?? null);
     restore.hidden = kept || !record?.turns.length;
     highlights?.delete(highlightName);
+    clearPointedHighlight?.();
     candidate = null;
     dismissOnUp = false;
     liveResizedHeight = false;
@@ -1001,6 +1008,7 @@ installPhase2Bridge();
     const fitting = isCard() || !snapshot ? undefined : CONTEXT_ACTIONS.find(action => action.fits(snapshot!.source.text, judged.get(snapshot!.source.text) ?? 'none'));
     const ctx = el('.ctx');
     ctx.hidden = !fitting;
+    el('.point-more').hidden = isCard() || !snapshot?.pointedBlock;
     el('.bar').classList.toggle('has-ctx', !!fitting);
 
     if (fitting && ctx.dataset.ask !== fitting.question) {
@@ -2087,7 +2095,59 @@ installPhase2Bridge();
     cursorAsk.close(false);
   };
 
-  const cursorAsk = installCursorAsk();
+  let clearPointedHighlight: (() => void) | undefined;
+
+  const cursorAsk = installCursorAsk({
+    onSingleBlockPointed(element, text) {
+      const clipped = clipSelection(text) || text.trim().slice(0, READING_SELECTION_LIMIT);
+      if (!clipped) return false;
+      const range = document.createRange();
+      range.selectNodeContents(element);
+      rememberDraft();
+      closeMenu();
+      report();
+      record = undefined;
+      selectionVersion++;
+      snapshot = {
+        source: {
+          text: clipped,
+          surrounding: '',
+          truncated: text.length > READING_SELECTION_LIMIT,
+          tabId: 0,
+          title: document.title,
+          url: location.href,
+        },
+        range,
+        rect: element.getBoundingClientRect(),
+        pointedBlock: element,
+      };
+      surfaceMode = "toolbar";
+      pinned = false;
+      side = null;
+      manualPos = null;
+      gesture = null;
+      render();
+      show();
+
+      return true;
+    },
+    onSelectionShortcut() {
+      const sel = selectionSnapshot();
+      if (!sel) return false;
+      snapshot = sel;
+      selectionVersion++;
+      void openReading(true).catch(err => report(plainError(err, '这一步没有成功，请再试一次。')));
+
+      return true;
+    },
+  });
+  clearPointedHighlight = () => cursorAsk.clearExternalHighlight();
+  el('.point-more').addEventListener('click', (event) => {
+    event.stopPropagation();
+    const firstBlock = snapshot?.pointedBlock ?? null;
+    hide();
+    if (firstBlock?.isConnected) cursorAsk.resumeMultiFrom(firstBlock);
+  });
 
   window.addEventListener('popstate', navigation, { signal });
   const navigationTimer = setInterval(navigation, 1000);

@@ -1,7 +1,7 @@
 import { loadFileRead } from "../shared/file-read.js";
 import { plainError } from "../../../shared/user-facing.js";
 import { isAttachment, type Attachment, type FileAttachment, type FileFormat, type ImageAttachment } from "../../../shared/protocol.js";
-import { isCircling, removeCircle, startCircling } from "./circle-select.js";
+import { activeTargetTab } from "./target-window.js";
 import { fileChip, fileMeta } from "./file-chip.js";
 import { readableFormat, unsupportedReason } from "./file-read/formats.js";
 
@@ -223,13 +223,6 @@ export class AttachmentsManager {
       this.closeMenu();
       void this.captureRegion();
     });
-    document.addEventListener("keydown", (e) => {
-      if ((e.metaKey || e.ctrlKey) && e.shiftKey && !e.altKey && e.key.toLowerCase() === "s" && !e.isComposing) {
-        e.preventDefault();
-        this.closeMenu();
-        void this.captureRegion();
-      }
-    });
 
     const uploadBtn = this.menuEl.querySelector("#menu-action-upload");
     uploadBtn?.addEventListener("click", (e) => {
@@ -374,20 +367,16 @@ export class AttachmentsManager {
   }
 
   public async captureRegion(): Promise<void> {
-    const generation = this.generation;
-    if (isCircling()) return;
-    const scope = this.scopeId;
-    const start = Math.max(0, ...this.scopeItems(scope).map(item => (item.kind === "image" ? item.circle ?? 0 : 0))) + 1;
-
     try {
-      await startCircling(start, async (dataUrl, n, text) => {
-        if (generation !== this.generation) return;
-        const item = await this.addFromDataUrl(dataUrl, `圈 ${n}.png`, scope, n);
+      const tab = await activeTargetTab();
 
-        if (text && item) item.note = text;
-      });
+      if (tab?.id == null || !/^https?:/i.test(tab.url ?? "")) {
+        throw new Error("请先切到一个普通网页再指认。");
+      }
+
+      await chrome.tabs.sendMessage(tab.id, { type: "point-enter" });
     } catch (err) {
-      if (this.onError) this.onError(`圈不了：${plainError(err, "这个页面不能圈")}`);
+      if (this.onError) this.onError(`没能进入网页指认：${plainError(err, "请刷新页面后再试")}`);
       else console.error("[sideagent-attachments] captureRegion failed:", err);
     }
   }
@@ -660,7 +649,6 @@ export class AttachmentsManager {
 
     if (!item) return;
 
-    if (item.kind === "image" && item.circle) removeCircle(item.circle);
     item.dom.tile.classList.add("removing");
     this.updateVisibility(scope);
     this.notifyDisplayChanged(scope);

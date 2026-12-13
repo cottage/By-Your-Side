@@ -82,8 +82,15 @@ export function renderSettings(): void {
     </div>
     <div class="settings-panel" data-settings-panel="web" hidden>
   <section class="sx" aria-labelledby="selection-title">
-    <div class="sx-head"><h2 id="selection-title">划词</h2></div>
+    <div class="sx-head"><h2 id="selection-title">划词与指认</h2></div>
     <div class="surface rows">
+      <div class="row">
+        <span class="row-main"><span class="row-title">指认网页快捷键</span><span id="point-shortcut-desc" class="row-desc" role="status"></span></span>
+        <span class="row-ctl inline">
+          <button id="point-shortcut-reset" type="button" class="btn btn-quiet" hidden>恢复默认</button>
+          <button id="point-shortcut-change" type="button" class="btn">改快捷键</button>
+        </span>
+      </div>
       ${toggleRow("selection-bar", "选中文字后显示工具条", `<span id="ask-shortcut-note">关掉后右键「问 By Your Side」仍然可用。</span>已打开的页面立即生效。`)}
       ${toggleRow("nudge", "主动建议", "可以帮忙时，在页面右下角显示建议。")}
     </div>
