@@ -1153,6 +1153,18 @@ function resetConversationRender(): void {
   setSessionState(LEAD_SESSION_ID, "idle");
 }
 
+function focusInputIfUnblocked(): void {
+  if (!inputEl.isConnected || inputEl.disabled || inputEl.hidden || inputEl.closest("[hidden]")) return;
+  if (composerEl.classList.contains("dictating") || dictationUI?.busy()) return;
+  if (inputEl.getClientRects().length === 0) return;
+  if (!memoryDrawer.hidden || !conversationMenu.hidden || !attachMenu.hidden) return;
+  if (document.querySelector("#header-menu:popover-open, :popover-open, #think-menu.open, dialog[open], .confirm-dialog")) return;
+  for (const el of document.querySelectorAll<HTMLElement>('[role="dialog"], [role="alertdialog"], [aria-modal="true"]')) {
+    if (!el.hidden && !el.inert && !el.closest("[hidden], [inert]") && el.getClientRects().length > 0 && getComputedStyle(el).pointerEvents !== "none") return;
+  }
+  inputEl.focus({ preventScroll: true });
+}
+
 function selectConversation(id: string, notify = true, previousDraft: string | null = creation.phase === "idle" ? null : creation.previousDraft): void {
   targetedTask = null;
   const preserveInitialDraft = !hasConversation() && (inputEl.value.length > 0 || attachments.getAttachments().length > 0 || pendingAsk !== null);
@@ -1201,6 +1213,7 @@ function selectConversation(id: string, notify = true, previousDraft: string | n
 
   if (notify) channel.port?.postMessage({ kind: "select_conversation", conversationId: id } satisfies PanelToBg);
   channel.port?.postMessage({ kind: "sync", conversationId: id, afterSeq: lastHistorySeq } satisfies PanelToBg);
+  focusInputIfUnblocked();
 }
 
 function resolveBootSession(inheritedId: string, listKnown: boolean): void {
@@ -1280,6 +1293,7 @@ function requestNewConversation(): boolean {
     if (bootInheritedId) selectConversation(bootInheritedId, false);
   }, BOOT_CREATE_FALLBACK_MS);
 
+  focusInputIfUnblocked();
   return true;
 }
 

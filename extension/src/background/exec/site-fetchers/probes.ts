@@ -431,3 +431,697 @@ export function probeNotionState(): {
     return null;
   }
 }
+
+export function probeXThread(): {
+  article?: {
+    title?: string;
+    authorName?: string;
+    authorHandle?: string;
+    timestamp?: string;
+    html?: string;
+    text?: string;
+  };
+  tweets: Array<{
+    statusId?: string;
+    authorName?: string;
+    authorHandle?: string;
+    timestamp?: string;
+    text: string;
+    quoted?: {
+      authorName?: string;
+      authorHandle?: string;
+      timestamp?: string;
+      text: string;
+    };
+  }>;
+} | null {
+  try {
+    const SKIP_TAGS = new Set(["SCRIPT", "STYLE", "NOSCRIPT", "SVG", "TEMPLATE"]);
+    const MAX_TWEETS = 40;
+    const MAX_TWEET_CHARS = 20_000;
+    const MAX_ARTICLE_CHARS = 250_000;
+
+    const isNoise = (el: Element): boolean =>
+      Boolean(el.closest('[data-testid="sidebarColumn"], aside, nav'));
+
+    const collapseSpaces = (raw: string): string =>
+      raw
+        .replace(/\r\n?/g, "\n")
+        .replace(/[ \t\u00A0]+/g, " ")
+        .replace(/ *\n */g, "\n")
+        .replace(/\n{3,}/g, "\n\n")
+        .trim();
+
+    const readRichText = (root: Element | null, maxChars: number): string => {
+      if (!root) return "";
+      const parts: string[] = [];
+      let len = 0;
+      const walk = (node: Node, depth: number): void => {
+        if (depth > 24 || len >= maxChars) return;
+        if (node.nodeType === Node.TEXT_NODE) {
+          const val = node.textContent ?? "";
+          if (val) { parts.push(val); len += val.length; }
+          return;
+        }
+        if (node.nodeType !== Node.ELEMENT_NODE) return;
+        const el = node as Element;
+        if (SKIP_TAGS.has(el.tagName)) return;
+        if (el.tagName === "BR") { parts.push("\n"); len += 1; return; }
+        if (el.tagName === "IMG") {
+          const alt = el.getAttribute("alt")?.trim() ?? "";
+          if (alt) { parts.push(alt); len += alt.length; }
+          return;
+        }
+        for (const child of el.childNodes) walk(child, depth + 1);
+      };
+      walk(root, 0);
+      return collapseSpaces(parts.join("")).slice(0, maxChars);
+    };
+
+    const parseAuthor = (userNameEl: Element | null): { authorName?: string; authorHandle?: string } => {
+      if (!userNameEl) return {};
+      const tokens: string[] = [];
+      const walk = (node: Node, depth: number): void => {
+        if (depth > 12 || tokens.length >= 20) return;
+        if (node.nodeType === Node.TEXT_NODE) {
+          const t = (node.textContent ?? "").replace(/\s+/g, " ").trim();
+          if (t) tokens.push(t);
+          return;
+        }
+        if (node.nodeType !== Node.ELEMENT_NODE) return;
+        const el = node as Element;
+        if (SKIP_TAGS.has(el.tagName) || el.tagName === "TIME") return;
+        for (const child of el.childNodes) walk(child, depth + 1);
+      };
+      walk(userNameEl, 0);
+
+      let authorHandle: string | undefined;
+      let authorName: string | undefined;
+      for (const token of tokens) {
+        if (!authorHandle && /^@[A-Za-z0-9_]{1,30}$/.test(token)) {
+          authorHandle = token;
+          continue;
+        }
+        if (!authorName && token !== "·" && !token.startsWith("@")) {
+          authorName = token;
+        }
+      }
+      if (!authorHandle) {
+        for (const link of userNameEl.querySelectorAll<HTMLAnchorElement>("a[href]")) {
+          const href = link.getAttribute("href") ?? "";
+          const match = /^\/([A-Za-z0-9_]{1,30})\/?$/.exec(href);
+          if (match) { authorHandle = `@${match[1]!}`; break; }
+        }
+      }
+      return {
+        ...(authorName ? { authorName: authorName.slice(0, 120) } : {}),
+        ...(authorHandle ? { authorHandle } : {}),
+      };
+    };
+
+    const extractTimeAndStatus = (container: Element, excluded: Element | null): { statusId?: string; timestamp?: string } => {
+      let statusId: string | undefined;
+      let timestamp: string | undefined;
+      for (const link of container.querySelectorAll<HTMLAnchorElement>('a[href*="/status/"]')) {
+        if (excluded && excluded.contains(link)) continue;
+        const href = link.getAttribute("href") ?? "";
+        const m = /\/status\/(\d+)/.exec(href);
+        if (!m) continue;
+        const timeEl = link.querySelector("time");
+        if (timeEl) {
+          statusId = m[1]!;
+          timestamp = timeEl.getAttribute("datetime") ?? ((timeEl.textContent ?? "").trim() || undefined);
+          break;
+        }
+        if (!statusId) statusId = m[1]!;
+      }
+      if (!timestamp) {
+        for (const timeEl of container.querySelectorAll("time")) {
+          if (excluded && excluded.contains(timeEl)) continue;
+          timestamp = timeEl.getAttribute("datetime") ?? ((timeEl.textContent ?? "").trim() || undefined);
+          if (timestamp) break;
+        }
+      }
+      return { ...(statusId ? { statusId } : {}), ...(timestamp ? { timestamp } : {}) };
+    };
+
+    const findQuoteContainer = (articleEl: Element): Element | null => {
+      const explicit = articleEl.querySelector('[data-testid="quoteTweet"], article[data-testid="tweet"]');
+      if (explicit && explicit !== articleEl) return explicit;
+      const textNodes = Array.from(articleEl.querySelectorAll('[data-testid="tweetText"]'));
+      if (textNodes.length >= 2) {
+        const second = textNodes[1]!;
+        let cur: Element | null = second.parentElement;
+        while (cur && cur !== articleEl) {
+          if (cur.getAttribute("role") === "link" || cur.getAttribute("tabindex") === "0" || cur.tagName === "BLOCKQUOTE") {
+            if (!cur.contains(textNodes[0]!)) return cur;
+          }
+          cur = cur.parentElement;
+        }
+        if (second.parentElement && !second.parentElement.contains(textNodes[0]!)) {
+          return second.parentElement;
+        }
+        return second;
+      }
+      return null;
+    };
+
+    const firstOutside = (root: Element, selector: string, excluded: Element | null): Element | null => {
+      for (const node of root.querySelectorAll(selector)) {
+        if (!excluded || !excluded.contains(node)) return node;
+      }
+      return null;
+    };
+
+    const scope =
+      document.querySelector('[data-testid="primaryColumn"]') ??
+      document.querySelector("main") ??
+      document.body;
+    if (!scope) return null;
+
+    let article: {
+      title?: string;
+      authorName?: string;
+      authorHandle?: string;
+      timestamp?: string;
+      html?: string;
+      text?: string;
+    } | undefined;
+
+    const articleView = scope.querySelector('[data-testid="twitterArticleRichTextView"]');
+    if (articleView && !isNoise(articleView)) {
+      const articleRoot = articleView.closest('[data-testid="twitterArticleReadView"]') ?? scope;
+      const titleEl = articleRoot.querySelector('[data-testid="twitter-article-title"], h1');
+      const titleText = titleEl && !isNoise(titleEl) ? collapseSpaces(titleEl.textContent ?? "").slice(0, 300) : "";
+      const author = parseAuthor(articleRoot.querySelector('[data-testid="User-Name"]'));
+      const timeEl = articleRoot.querySelector("time");
+      const timestamp = timeEl?.getAttribute("datetime") ?? (collapseSpaces(timeEl?.textContent ?? "") || undefined);
+      const clone = articleView.cloneNode(true) as HTMLElement;
+      for (const junk of clone.querySelectorAll("script, style, noscript, svg, nav, button")) junk.remove();
+      const html = clone.innerHTML.slice(0, MAX_ARTICLE_CHARS);
+      const text = readRichText(articleView, MAX_ARTICLE_CHARS);
+      if (html.trim() || text) {
+        article = {
+          ...(titleText ? { title: titleText } : {}),
+          ...author,
+          ...(timestamp ? { timestamp } : {}),
+          ...(html.trim() ? { html } : {}),
+          ...(text ? { text } : {}),
+        };
+      }
+    }
+
+    const tweets: Array<{
+      statusId?: string;
+      authorName?: string;
+      authorHandle?: string;
+      timestamp?: string;
+      text: string;
+      quoted?: {
+        authorName?: string;
+        authorHandle?: string;
+        timestamp?: string;
+        text: string;
+      };
+    }> = [];
+
+    for (const articleEl of scope.querySelectorAll('article[data-testid="tweet"]')) {
+      if (tweets.length >= MAX_TWEETS) break;
+      if (isNoise(articleEl)) continue;
+      if (articleEl.parentElement?.closest('article[data-testid="tweet"]')) continue;
+
+      const quoteEl = findQuoteContainer(articleEl);
+      const author = parseAuthor(firstOutside(articleEl, '[data-testid="User-Name"]', quoteEl));
+      const { statusId, timestamp } = extractTimeAndStatus(articleEl, quoteEl);
+      const mainText = readRichText(firstOutside(articleEl, '[data-testid="tweetText"]', quoteEl), MAX_TWEET_CHARS);
+
+      let quoted: { authorName?: string; authorHandle?: string; timestamp?: string; text: string } | undefined;
+      if (quoteEl) {
+        const quoteTextEl = quoteEl.matches('[data-testid="tweetText"]')
+          ? quoteEl
+          : quoteEl.querySelector('[data-testid="tweetText"]');
+        const quoteText = readRichText(quoteTextEl, MAX_TWEET_CHARS);
+        if (quoteText) {
+          const quoteAuthor = parseAuthor(quoteEl.querySelector('[data-testid="User-Name"]'));
+          const quoteTime = extractTimeAndStatus(quoteEl, null).timestamp;
+          quoted = {
+            ...quoteAuthor,
+            ...(quoteTime ? { timestamp: quoteTime } : {}),
+            text: quoteText,
+          };
+        }
+      }
+
+      if (!mainText && !quoted) continue;
+      tweets.push({
+        ...(statusId ? { statusId } : {}),
+        ...author,
+        ...(timestamp ? { timestamp } : {}),
+        text: mainText,
+        ...(quoted ? { quoted } : {}),
+      });
+    }
+
+    if (!article && tweets.length === 0) return null;
+    return {
+      ...(article ? { article } : {}),
+      tweets,
+    };
+  } catch {
+    return null;
+  }
+}
+
+export function probeWeChatArticle(): {
+  title?: string;
+  author?: string;
+  publishTime?: string;
+  contentHtml?: string;
+  truncated?: boolean;
+} | null {
+  try {
+    const MAX_HTML = 350_000;
+    const cleanText = (raw: string | null | undefined): string =>
+      (raw ?? "").replace(/\s+/g, " ").trim();
+
+    const metaContent = (selector: string): string =>
+      cleanText(document.querySelector<HTMLMetaElement>(selector)?.content);
+
+    const title =
+      cleanText(document.getElementById("activity-name")?.textContent) ||
+      cleanText(document.querySelector(".rich_media_title")?.textContent) ||
+      metaContent('meta[property="og:title"]') ||
+      undefined;
+
+    const author =
+      cleanText(document.getElementById("js_name")?.textContent) ||
+      cleanText(document.querySelector(".rich_media_meta_nickname")?.textContent) ||
+      metaContent('meta[name="author"]') ||
+      undefined;
+
+    const publishTime =
+      cleanText(document.getElementById("publish_time")?.textContent) ||
+      cleanText(document.getElementById("js_publish_time")?.textContent) ||
+      undefined;
+
+    const contentEl = document.getElementById("js_content");
+    if (!contentEl) return null;
+
+    const clone = contentEl.cloneNode(true) as HTMLElement;
+    for (const junk of clone.querySelectorAll(
+      "script, style, noscript, iframe, .qr_code_pc, #js_pc_qr_code, .reward_area, #js_reward_area, .reward_qrcode_area, #js_toobar3, .rich_media_tool, #js_tags, .js_related_articles, .related_article, .wx_follow_context, mp-common-profile, mp-common-mpaudio",
+    )) {
+      junk.remove();
+    }
+
+    const plainCheck = cleanText(clone.textContent);
+    if (!plainCheck) return null;
+
+    const rawHtml = clone.innerHTML;
+    const truncated = rawHtml.length > MAX_HTML;
+    const contentHtml = rawHtml.slice(0, MAX_HTML);
+
+    return {
+      ...(title ? { title: title.slice(0, 400) } : {}),
+      ...(author ? { author: author.slice(0, 200) } : {}),
+      ...(publishTime ? { publishTime: publishTime.slice(0, 120) } : {}),
+      contentHtml,
+      ...(truncated ? { truncated: true } : {}),
+    };
+  } catch {
+    return null;
+  }
+}
+
+export function probeZhihuInitialData(): {
+  question?: {
+    id?: string;
+    title?: string;
+    detailHtml?: string;
+    excerpt?: string;
+    answerCount?: number;
+  };
+  answers?: Array<{
+    id?: string;
+    questionId?: string;
+    authorName?: string;
+    voteupCount?: number;
+    createdTime?: number;
+    updatedTime?: number;
+    contentHtml?: string;
+    excerpt?: string;
+  }>;
+  article?: {
+    id?: string;
+    title?: string;
+    authorName?: string;
+    voteupCount?: number;
+    created?: number;
+    updated?: number;
+    contentHtml?: string;
+    excerpt?: string;
+  };
+  answersTruncated?: boolean;
+  scriptTruncated?: boolean;
+} | null {
+  try {
+    const MAX_SCRIPT_CHARS = 500_000;
+    const MAX_ANSWERS = 20;
+    const MAX_ANSWER_HTML = 40_000;
+    const MAX_ARTICLE_HTML = 250_000;
+    const MAX_TOTAL_HTML = 360_000;
+
+    const asRec = (v: unknown): Record<string, unknown> | null =>
+      typeof v === "object" && v !== null && !Array.isArray(v) ? (v as Record<string, unknown>) : null;
+    const asStr = (v: unknown): string => (typeof v === "string" ? v : "");
+    const asNum = (v: unknown): number | undefined => (typeof v === "number" && Number.isFinite(v) ? v : undefined);
+    const idStr = (v: unknown): string | undefined =>
+      typeof v === "string" && v ? v : typeof v === "number" && Number.isFinite(v) ? String(v) : undefined;
+    const cleanText = (raw: string | null | undefined): string => (raw ?? "").replace(/\s+/g, " ").trim();
+    const inModal = (el: Element): boolean => Boolean(el.closest('.Modal-wrapper, .SignFlowModal, [role="dialog"]'));
+
+    const qMatch = /^\/question\/(\d+)(?:\/answer\/(\d+))?/.exec(location.pathname);
+    const pMatch = /^\/p\/(\d+)/.exec(location.pathname);
+    const routeQuestionId = qMatch?.[1];
+    const routeAnswerId = qMatch?.[2];
+    const routeArticleId = pMatch?.[1];
+
+    let question: {
+      id?: string;
+      title?: string;
+      detailHtml?: string;
+      excerpt?: string;
+      answerCount?: number;
+    } | undefined;
+    let answers: Array<{
+      id?: string;
+      questionId?: string;
+      authorName?: string;
+      voteupCount?: number;
+      createdTime?: number;
+      updatedTime?: number;
+      contentHtml?: string;
+      excerpt?: string;
+    }> = [];
+    let article: {
+      id?: string;
+      title?: string;
+      authorName?: string;
+      voteupCount?: number;
+      created?: number;
+      updated?: number;
+      contentHtml?: string;
+      excerpt?: string;
+    } | undefined;
+    let answersTruncated = false;
+    let scriptTruncated = false;
+
+    const parseEntities = (entities: Record<string, unknown>): void => {
+      const questionsMap = asRec(entities.questions);
+      if (questionsMap) {
+        const picked = (routeQuestionId ? asRec(questionsMap[routeQuestionId]) : null)
+          ?? Object.values(questionsMap).map(asRec).find((q): q is Record<string, unknown> => q !== null)
+          ?? null;
+        if (picked) {
+          const title = asStr(picked.title).trim();
+          const detailHtml = asStr(picked.detail).slice(0, 40_000);
+          const excerpt = asStr(picked.excerpt).slice(0, 4_000);
+          const answerCount = asNum(picked.answerCount);
+          if (title || detailHtml || excerpt) {
+            question = {
+              ...(idStr(picked.id) ? { id: idStr(picked.id) } : {}),
+              ...(title ? { title: title.slice(0, 400) } : {}),
+              ...(detailHtml ? { detailHtml } : {}),
+              ...(excerpt ? { excerpt } : {}),
+              ...(answerCount !== undefined ? { answerCount } : {}),
+            };
+          }
+        }
+      }
+
+      const articlesMap = asRec(entities.articles);
+      if (articlesMap) {
+        const picked = (routeArticleId ? asRec(articlesMap[routeArticleId]) : null)
+          ?? Object.values(articlesMap).map(asRec).find((a): a is Record<string, unknown> => a !== null)
+          ?? null;
+        if (picked) {
+          const title = asStr(picked.title).trim();
+          const authorRec = asRec(picked.author);
+          const authorName = asStr(authorRec?.name).trim();
+          const contentHtml = asStr(picked.content).slice(0, MAX_ARTICLE_HTML);
+          const excerpt = asStr(picked.excerpt).slice(0, 4_000);
+          const voteupCount = asNum(picked.voteupCount);
+          const created = asNum(picked.created);
+          const updated = asNum(picked.updated);
+          if (title || contentHtml || excerpt) {
+            article = {
+              ...(idStr(picked.id) ? { id: idStr(picked.id) } : {}),
+              ...(title ? { title: title.slice(0, 400) } : {}),
+              ...(authorName ? { authorName: authorName.slice(0, 120) } : {}),
+              ...(voteupCount !== undefined ? { voteupCount } : {}),
+              ...(created !== undefined ? { created } : {}),
+              ...(updated !== undefined ? { updated } : {}),
+              ...(contentHtml ? { contentHtml } : {}),
+              ...(excerpt ? { excerpt } : {}),
+            };
+          }
+        }
+      }
+
+      const answersMap = asRec(entities.answers);
+      if (answersMap) {
+        const rawAnswers = Object.values(answersMap)
+          .map(asRec)
+          .filter((a): a is Record<string, unknown> => a !== null)
+          .filter(a => {
+            if (!routeQuestionId) return true;
+            const qRec = asRec(a.question);
+            const qid = idStr(qRec?.id) ?? idStr(a.questionId);
+            return !qid || qid === routeQuestionId;
+          });
+
+        rawAnswers.sort((a, b) => {
+          const aid = idStr(a.id);
+          const bid = idStr(b.id);
+          if (routeAnswerId && aid === routeAnswerId && bid !== routeAnswerId) return -1;
+          if (routeAnswerId && bid === routeAnswerId && aid !== routeAnswerId) return 1;
+          return (asNum(b.voteupCount) ?? 0) - (asNum(a.voteupCount) ?? 0);
+        });
+
+        let totalChars = 0;
+        for (const a of rawAnswers) {
+          if (answers.length >= MAX_ANSWERS) {
+            answersTruncated = true;
+            break;
+          }
+          const contentHtml = asStr(a.content).slice(0, MAX_ANSWER_HTML);
+          const excerpt = asStr(a.excerpt).slice(0, 4_000);
+          if (!contentHtml.trim() && !excerpt.trim()) continue;
+          if (totalChars + contentHtml.length > MAX_TOTAL_HTML && answers.length > 0) {
+            answersTruncated = true;
+            break;
+          }
+          totalChars += contentHtml.length;
+          const authorRec = asRec(a.author);
+          const qRec = asRec(a.question);
+          const authorName = asStr(authorRec?.name).trim();
+          const voteupCount = asNum(a.voteupCount);
+          const createdTime = asNum(a.createdTime);
+          const updatedTime = asNum(a.updatedTime);
+          const qid = idStr(qRec?.id) ?? idStr(a.questionId);
+          answers.push({
+            ...(idStr(a.id) ? { id: idStr(a.id) } : {}),
+            ...(qid ? { questionId: qid } : {}),
+            ...(authorName ? { authorName: authorName.slice(0, 120) } : {}),
+            ...(voteupCount !== undefined ? { voteupCount } : {}),
+            ...(createdTime !== undefined ? { createdTime } : {}),
+            ...(updatedTime !== undefined ? { updatedTime } : {}),
+            ...(contentHtml ? { contentHtml } : {}),
+            ...(excerpt ? { excerpt } : {}),
+          });
+        }
+      }
+    };
+
+    const script = document.getElementById("js-initialData");
+    const raw = script?.textContent ?? "";
+    if (raw.length > MAX_SCRIPT_CHARS) {
+      scriptTruncated = true;
+    } else if (raw.length > 0) {
+      try {
+        const parsed = asRec(JSON.parse(raw));
+        const initialState = asRec(parsed?.initialState);
+        const entities = asRec(initialState?.entities);
+        if (entities) parseEntities(entities);
+      } catch {
+      }
+    }
+
+    if (!article) {
+      const postRich = document.querySelector(".Post-RichTextContainer .RichText, .Post-RichText");
+      if (postRich && !inModal(postRich)) {
+        const postTitle = cleanText(document.querySelector("h1.Post-Title")?.textContent);
+        const postAuthor = cleanText(document.querySelector(".Post-Author .AuthorInfo-name, .Post-Author .UserLink-link")?.textContent);
+        const contentHtml = postRich.innerHTML.slice(0, MAX_ARTICLE_HTML);
+        if (contentHtml.trim()) {
+          article = {
+            ...(routeArticleId ? { id: routeArticleId } : {}),
+            ...(postTitle ? { title: postTitle.slice(0, 400) } : {}),
+            ...(postAuthor ? { authorName: postAuthor.slice(0, 120) } : {}),
+            contentHtml,
+          };
+        }
+      }
+    }
+
+    if (!question) {
+      const qTitleEl = document.querySelector("h1.QuestionHeader-title");
+      const qDetailEl = document.querySelector(".QuestionRichText .RichText");
+      const title = qTitleEl && !inModal(qTitleEl) ? cleanText(qTitleEl.textContent) : "";
+      const detailHtml = qDetailEl && !inModal(qDetailEl) ? qDetailEl.innerHTML.slice(0, 40_000) : "";
+      if (title || detailHtml) {
+        question = {
+          ...(routeQuestionId ? { id: routeQuestionId } : {}),
+          ...(title ? { title: title.slice(0, 400) } : {}),
+          ...(detailHtml ? { detailHtml } : {}),
+        };
+      }
+    }
+
+    if (answers.length === 0) {
+      const domItems = document.querySelectorAll(".AnswerItem, .QuestionAnswers-answers .List-item");
+      const seenRich = new Set<Element>();
+      let totalChars = 0;
+      for (const item of domItems) {
+        if (inModal(item)) continue;
+        if (answers.length >= MAX_ANSWERS) {
+          answersTruncated = true;
+          break;
+        }
+        const rich = item.querySelector(".RichContent-inner .RichText, .RichText.ztext");
+        if (!rich || seenRich.has(rich)) continue;
+        seenRich.add(rich);
+        const contentHtml = rich.innerHTML.slice(0, MAX_ANSWER_HTML);
+        if (!contentHtml.trim()) continue;
+        if (totalChars + contentHtml.length > MAX_TOTAL_HTML && answers.length > 0) {
+          answersTruncated = true;
+          break;
+        }
+        totalChars += contentHtml.length;
+        const authorMeta = item.querySelector<HTMLMetaElement>('meta[itemprop="name"]');
+        const authorName = cleanText(item.querySelector(".AuthorInfo-name")?.textContent) || cleanText(authorMeta?.content);
+        const voteMeta = item.querySelector<HTMLMetaElement>('meta[itemprop="upvoteCount"]');
+        const voteVal = voteMeta?.content ? Number(voteMeta.content) : NaN;
+        answers.push({
+          ...(routeQuestionId ? { questionId: routeQuestionId } : {}),
+          ...(authorName ? { authorName: authorName.slice(0, 120) } : {}),
+          ...(Number.isFinite(voteVal) ? { voteupCount: voteVal } : {}),
+          contentHtml,
+        });
+      }
+    }
+
+    if (!question && !article && answers.length === 0) return null;
+    return {
+      ...(question ? { question } : {}),
+      ...(answers.length ? { answers } : {}),
+      ...(article ? { article } : {}),
+      ...(answersTruncated ? { answersTruncated: true } : {}),
+      ...(scriptTruncated ? { scriptTruncated: true } : {}),
+    };
+  } catch {
+    return null;
+  }
+}
+
+export function probeArxivPage(): {
+  kind: "abs" | "html";
+  title?: string;
+  authors?: string[];
+  dateline?: string;
+  subjects?: string;
+  comments?: string;
+  abstractText?: string;
+  abstractHtml?: string;
+  documentHtml?: string;
+  truncated?: boolean;
+  pdfHref?: string;
+  htmlHref?: string;
+} | null {
+  try {
+    const MAX_HTML = 350_000;
+    const cleanText = (raw: string | null | undefined): string =>
+      (raw ?? "").replace(/\s+/g, " ").trim();
+
+    const cleanWithoutDescriptor = (el: Element | null): string => {
+      if (!el) return "";
+      const clone = el.cloneNode(true) as Element;
+      for (const desc of clone.querySelectorAll(".descriptor")) desc.remove();
+      return cleanText(clone.textContent);
+    };
+
+    const docRoot =
+      document.querySelector("article.ltx_document") ??
+      document.querySelector(".ltx_page_main article") ??
+      (location.pathname.startsWith("/html/") ? document.querySelector(".ltx_page_main") : null);
+
+    if (docRoot) {
+      const title = cleanText(docRoot.querySelector("h1.ltx_title_document, h1.ltx_title")?.textContent) || undefined;
+      const authorEls = Array.from(docRoot.querySelectorAll(".ltx_personname"));
+      const authors = authorEls.length
+        ? authorEls.map(el => cleanText(el.textContent)).filter(Boolean)
+        : [cleanText(docRoot.querySelector(".ltx_authors")?.textContent)].filter(Boolean);
+      const abstractEl = docRoot.querySelector(".ltx_abstract");
+      const abstractHtml = abstractEl ? abstractEl.innerHTML.slice(0, 30_000) : undefined;
+
+      const clone = docRoot.cloneNode(true) as HTMLElement;
+      for (const junk of clone.querySelectorAll(
+        "nav, .ltx_page_navbar, .ltx_TOC, .ltx_page_header, .ltx_page_footer, .package-alerts, .ar5iv-footer, .ltx_title_document, .ltx_authors, .ltx_abstract, script, style, noscript",
+      )) {
+        junk.remove();
+      }
+      const rawHtml = clone.innerHTML;
+      const truncated = rawHtml.length > MAX_HTML;
+      const documentHtml = rawHtml.slice(0, MAX_HTML);
+      const pdfLink = document.querySelector<HTMLAnchorElement>('a.download-pdf, a[href*="/pdf/"]');
+      if (!title && !abstractHtml && !documentHtml.trim()) return null;
+      return {
+        kind: "html",
+        ...(title ? { title: title.slice(0, 400) } : {}),
+        ...(authors.length ? { authors } : {}),
+        ...(abstractHtml ? { abstractHtml } : {}),
+        ...(documentHtml.trim() ? { documentHtml } : {}),
+        ...(truncated ? { truncated: true } : {}),
+        ...(pdfLink?.href ? { pdfHref: pdfLink.href } : {}),
+        htmlHref: location.href,
+      };
+    }
+
+    const title = cleanWithoutDescriptor(document.querySelector("h1.title")) || undefined;
+    const authorLinks = Array.from(document.querySelectorAll(".authors a")).map(el => cleanText(el.textContent)).filter(Boolean);
+    const authors = authorLinks.length
+      ? authorLinks
+      : [cleanWithoutDescriptor(document.querySelector(".authors"))].filter(Boolean);
+    const dateline = cleanText(document.querySelector(".dateline")?.textContent) || undefined;
+    const subjects = cleanText(document.querySelector("td.tablecell.subjects")?.textContent) || undefined;
+    const comments = cleanText(document.querySelector("td.tablecell.comments")?.textContent) || undefined;
+    const abstractText = cleanWithoutDescriptor(document.querySelector("blockquote.abstract")) || undefined;
+    const pdfLink = document.querySelector<HTMLAnchorElement>('a.download-pdf, a[href*="/pdf/"]');
+    const htmlLink = document.querySelector<HTMLAnchorElement>('a#latexml-download-link, a[href*="/html/"]');
+
+    if (!title && !abstractText) return null;
+    return {
+      kind: "abs",
+      ...(title ? { title: title.slice(0, 400) } : {}),
+      ...(authors.length ? { authors } : {}),
+      ...(dateline ? { dateline: dateline.slice(0, 200) } : {}),
+      ...(subjects ? { subjects: subjects.slice(0, 300) } : {}),
+      ...(comments ? { comments: comments.slice(0, 600) } : {}),
+      ...(abstractText ? { abstractText: abstractText.slice(0, 20_000) } : {}),
+      ...(pdfLink?.href ? { pdfHref: pdfLink.href } : {}),
+      ...(htmlLink?.href ? { htmlHref: htmlLink.href } : {}),
+    };
+  } catch {
+    return null;
+  }
+}

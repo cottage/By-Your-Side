@@ -173,3 +173,60 @@ test("translationDestination 与 namedTranslationTargets 为自定义推理端�
   assert.equal(targetCalls, 2);
   assert.ok(targetBudgets[0]! >= 1024, `expected target budget >= 1024, got ${targetBudgets[0]}`);
 });
+
+test("translationDestination allows in-page scoped translation for partial article paragraphs while preserving safety boundaries", async () => {
+  let capturedPrompt = "";
+  const scopedHost: SideCallHost = {
+    models: {
+      completeSimple: async (_model, context) => {
+        capturedPrompt = context.systemPrompt ?? "";
+        return reply(JSON.stringify({ destination: "scoped", permission: "只翻译这篇文章的前两段", paragraphs: [1, 2] }));
+      },
+    },
+  };
+
+  const partialArticle = await translationDestination(scopedHost, MODEL, ["只翻译这篇文章的前两段"], undefined);
+  assert.deepEqual(partialArticle, { destination: "scoped", paragraphs: [1, 2] });
+  assert.ok(capturedPrompt.includes('Use "scoped" when the user asks to translate specific paragraphs or sections of the current webpage or article'));
+  assert.equal(capturedPrompt.includes('Use "scoped" ONLY when the user explicitly asks to write or display translations in the webpage'), false);
+  assert.ok(capturedPrompt.includes("without pasted or quoted source text"));
+  assert.ok(capturedPrompt.includes("unless they ask for sidebar, chat, or voice-only delivery or forbid modifying the webpage"));
+  assert.ok(capturedPrompt.includes('Use "none" for sidebar, chat, spoken, or answer-only delivery; forbidding webpage edits; translating pasted or quoted text, a single word, a short phrase'));
+
+  const namedSectionHost: SideCallHost = {
+    models: {
+      completeSimple: async () => reply(JSON.stringify({ destination: "scoped", permission: "翻译这一节", paragraphs: null })),
+    },
+  };
+  assert.deepEqual(await translationDestination(namedSectionHost, MODEL, ["翻译这一节"], undefined), { destination: "scoped", paragraphs: null });
+
+  const sidebarHost: SideCallHost = {
+    models: {
+      completeSimple: async () => reply(JSON.stringify({ destination: "none", permission: "", paragraphs: null })),
+    },
+  };
+  assert.equal(await translationDestination(sidebarHost, MODEL, ["把前两段翻译在侧栏。"], undefined), null);
+
+  const pastedTextHost: SideCallHost = {
+    models: {
+      completeSimple: async () => reply(JSON.stringify({ destination: "scoped", permission: "The north station opened in April.", paragraphs: [1] })),
+    },
+  };
+  assert.equal(
+    await translationDestination(pastedTextHost, MODEL, ['翻译这段：「The north station opened in April.」'], undefined),
+    null,
+  );
+  assert.equal(
+    await translationDestination(sidebarHost, MODEL, ['帮我翻译一下这段粘贴的文字："The north station opened in April."'], undefined),
+    null,
+  );
+
+  const negatedHost: SideCallHost = {
+    models: {
+      completeSimple: async () => reply(JSON.stringify({ destination: "scoped", permission: "翻译这篇文章的前两段", paragraphs: [1, 2] })),
+    },
+  };
+  assert.equal(await translationDestination(negatedHost, MODEL, ["不要翻译这篇文章的前两段"], undefined), null);
+  assert.equal(await translationDestination(negatedHost, MODEL, ["撤回：只翻译这篇文章的前两段"], undefined), null);
+  assert.equal(await translationDestination(sidebarHost, MODEL, ["不要修改网页，只翻译这篇文章的前两段"], undefined), null);
+});

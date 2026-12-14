@@ -17,6 +17,11 @@ type RouteKey =
   | "yuque"
   | "gh-blob"
   | "gh-diff"
+  | "x-thread"
+  | "wechat"
+  | "zhihu"
+  | "arxiv-abs"
+  | "arxiv-html"
   | "localhost-err"
   | "localhost-plain"
   | "ordinary";
@@ -65,6 +70,11 @@ const ROUTES: Record<RouteKey, { url: string; title: string }> = {
   yuque: { url: "https://www.yuque.com/team/book/doc-slug", title: "Yuque Doc" },
   "gh-blob": { url: "https://github.com/org/repo/blob/main/src/app.ts", title: "app.ts" },
   "gh-diff": { url: "https://github.com/org/repo/pull/42/files", title: "PR #42" },
+  "x-thread": { url: "https://x.com/alice/status/1234567890", title: "Alice on X" },
+  wechat: { url: "https://mp.weixin.qq.com/s/tearArticle123", title: "WeChat Article" },
+  zhihu: { url: "https://www.zhihu.com/question/1001/answer/2002", title: "Zhihu Question" },
+  "arxiv-abs": { url: "https://arxiv.org/abs/2612.01234", title: "arXiv Abstract" },
+  "arxiv-html": { url: "https://arxiv.org/html/2612.01234v1", title: "arXiv HTML" },
   "localhost-err": { url: "http://127.0.0.1:3000/broken", title: "Broken App" },
   "localhost-plain": { url: "http://127.0.0.1:3000/healthy", title: "Healthy App" },
   ordinary: { url: "https://example.com/article", title: "Ordinary Page" },
@@ -184,6 +194,36 @@ class SiteFetcherHarness {
         ...(truncated ? { truncated: true } : {}),
       };
     }
+    if (route === "wechat") {
+      return {
+        ok: true,
+        status: 200,
+        url: req.url,
+        contentType: "text/html",
+        text: '<html><body><h1 id="activity-name">WeChat Title</h1><a id="js_name">Acct</a><div id="js_content" style="visibility:hidden"><p>WeChat article content.</p></div></body></html>',
+        ...(truncated ? { truncated: true } : {}),
+      };
+    }
+    if (route === "arxiv-abs") {
+      return {
+        ok: true,
+        status: 200,
+        url: req.url,
+        contentType: "text/html",
+        text: '<html><body><h1 class="title"><span class="descriptor">Title:</span>Paper Title</h1><div class="authors"><a href="/a">Alice</a></div><blockquote class="abstract"><span class="descriptor">Abstract:</span>Paper abstract text.</blockquote></body></html>',
+        ...(truncated ? { truncated: true } : {}),
+      };
+    }
+    if (route === "arxiv-html") {
+      return {
+        ok: true,
+        status: 200,
+        url: req.url,
+        contentType: "text/html",
+        text: '<article class="ltx_document"><h1 class="ltx_title_document">Paper HTML</h1><div class="ltx_abstract"><p>Abstract body.</p></div><section><h2>Intro</h2><p>Body <math alttext="x + 1"><semantics><mrow><mi>x</mi><mo>+</mo><mn>1</mn></mrow><annotation encoding="application/x-llamapun">italic_x + 1</annotation></semantics></math></p></section></article>',
+        ...(truncated ? { truncated: true } : {}),
+      };
+    }
     return null;
   }
 
@@ -259,6 +299,25 @@ class SiteFetcherHarness {
               }
               return null;
             }
+            if (probe.kind === "x-thread") {
+              if (routeAtStart === "x-thread" && faultAtStart === "ok") {
+                return {
+                  tweets: [{ statusId: "1234567890", authorName: "Alice", authorHandle: "@alice", text: "Focal X thread body." }],
+                } as T;
+              }
+              return null;
+            }
+            if (probe.kind === "zhihu-initial-data") {
+              if (routeAtStart === "zhihu" && (faultAtStart === "ok" || faultAtStart === "truncated")) {
+                if (faultAtStart === "truncated") truncatedResponseSeen = true;
+                return {
+                  question: { id: "1001", title: "Zhihu Q", detailHtml: "<p>Question detail.</p>" },
+                  answers: [{ id: "2002", questionId: "1001", authorName: "Bob", contentHtml: "<p>Full answer body.</p>" }],
+                  ...(faultAtStart === "truncated" ? { answersTruncated: true } : {}),
+                } as T;
+              }
+              return null;
+            }
             return null;
           },
         },
@@ -322,6 +381,11 @@ export default test<Act, State, { runner: typeof runner }>({
       choice<Act>({ op: "navigate", route: "yuque" }, 1),
       choice<Act>({ op: "navigate", route: "gh-blob" }, 2),
       choice<Act>({ op: "navigate", route: "gh-diff" }, 2),
+      choice<Act>({ op: "navigate", route: "x-thread" }, 2),
+      choice<Act>({ op: "navigate", route: "wechat" }, 2),
+      choice<Act>({ op: "navigate", route: "zhihu" }, 2),
+      choice<Act>({ op: "navigate", route: "arxiv-abs" }, 2),
+      choice<Act>({ op: "navigate", route: "arxiv-html" }, 2),
       choice<Act>({ op: "navigate", route: "localhost-err" }, 2),
       choice<Act>({ op: "navigate", route: "localhost-plain" }, 2),
       choice<Act>({ op: "navigate", route: "ordinary" }, 2),

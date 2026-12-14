@@ -1,7 +1,9 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
+import { cleanArxivMathHtml } from "./arxiv.js";
 import {
   DEFAULT_SITE_FETCH_TIMEOUT_MS,
+  arxivFetcher,
   csvToMarkdownTable,
   defaultSiteFetchers,
   devErrorsFetcher,
@@ -12,12 +14,16 @@ import {
   isAllowedSiteFetchTarget,
   notionFetcher,
   runSiteFetchers,
+  wechatFetcher,
+  xFetcher,
   yuqueFetcher,
+  zhihuFetcher,
   type SiteFetchRequest,
   type SiteFetchResponse,
   type SiteFetcher,
   type SitePageProbe,
 } from "./index.js";
+import { extractElementInnerHtmlById, stripWeChatFooters } from "./wechat.js";
 
 function okResponse(url: string, text: string, contentType = "text/plain; charset=utf-8"): SiteFetchResponse {
   return { ok: true, status: 200, url, contentType, text };
@@ -85,6 +91,46 @@ test("positive and negative URL matching across all 5 site fetcher groups", () =
   assert.equal(devErrorsFetcher.match(new URL("http://web.localhost:4000/")), true);
   assert.equal(devErrorsFetcher.match(new URL("https://example.com/")), false);
   assert.equal(devErrorsFetcher.match(new URL("https://localhost.example.com/")), false);
+
+  assert.equal(xFetcher.match(new URL("https://x.com/alice/status/1234567890")), true);
+  assert.equal(xFetcher.match(new URL("https://www.x.com/bob/status/9876543210/photo/1")), true);
+  assert.equal(xFetcher.match(new URL("https://twitter.com/carol/status/111")), true);
+  assert.equal(xFetcher.match(new URL("https://www.twitter.com/dave/status/222")), true);
+  assert.equal(xFetcher.match(new URL("https://mobile.x.com/eve/status/333")), true);
+  assert.equal(xFetcher.match(new URL("https://x.com/i/article/444555")), true);
+  assert.equal(xFetcher.match(new URL("https://x.com/alice/article/666777")), true);
+  assert.equal(xFetcher.match(new URL("https://x.com/home")), false);
+  assert.equal(xFetcher.match(new URL("https://x.com/alice")), false);
+  assert.equal(xFetcher.match(new URL("https://x.com/alice/status/not-a-num")), false);
+  assert.equal(xFetcher.match(new URL("https://x.com/i/articles")), false);
+  assert.equal(xFetcher.match(new URL("https://developer.x.com/alice/status/123")), false);
+
+  assert.equal(wechatFetcher.match(new URL("https://mp.weixin.qq.com/s/AbCdEf12345")), true);
+  assert.equal(wechatFetcher.match(new URL("https://mp.weixin.qq.com/s?__biz=MzA1&mid=123&idx=1&sn=abc")), true);
+  assert.equal(wechatFetcher.match(new URL("https://mp.weixin.qq.com/")), false);
+  assert.equal(wechatFetcher.match(new URL("https://mp.weixin.qq.com/s")), false);
+  assert.equal(wechatFetcher.match(new URL("https://mp.weixin.qq.com/cgi-bin/home")), false);
+  assert.equal(wechatFetcher.match(new URL("https://weixin.qq.com/s/AbCdEf12345")), false);
+
+  assert.equal(zhihuFetcher.match(new URL("https://www.zhihu.com/question/123456")), true);
+  assert.equal(zhihuFetcher.match(new URL("https://zhihu.com/question/123456/answer/789012")), true);
+  assert.equal(zhihuFetcher.match(new URL("https://zhuanlan.zhihu.com/p/555666")), true);
+  assert.equal(zhihuFetcher.match(new URL("https://www.zhihu.com/")), false);
+  assert.equal(zhihuFetcher.match(new URL("https://www.zhihu.com/hot")), false);
+  assert.equal(zhihuFetcher.match(new URL("https://www.zhihu.com/question/notnum")), false);
+  assert.equal(zhihuFetcher.match(new URL("https://zhuanlan.zhihu.com/")), false);
+  assert.equal(zhihuFetcher.match(new URL("https://fakezhihu.com/question/123456")), false);
+
+  assert.equal(arxivFetcher.match(new URL("https://arxiv.org/abs/2401.12345")), true);
+  assert.equal(arxivFetcher.match(new URL("https://www.arxiv.org/abs/2401.12345v2")), true);
+  assert.equal(arxivFetcher.match(new URL("https://export.arxiv.org/abs/hep-th/9901001")), true);
+  assert.equal(arxivFetcher.match(new URL("https://arxiv.org/html/2401.12345v1")), true);
+  assert.equal(arxivFetcher.match(new URL("https://arxiv.org/html/2401.12345v1/")), true);
+  assert.equal(arxivFetcher.match(new URL("https://arxiv.org/")), false);
+  assert.equal(arxivFetcher.match(new URL("https://arxiv.org/pdf/2401.12345")), false);
+  assert.equal(arxivFetcher.match(new URL("https://arxiv.org/list/cs.AI/recent")), false);
+  assert.equal(arxivFetcher.match(new URL("https://arxiv.org/html/2401.12345v1/fig1.png")), false);
+  assert.equal(arxivFetcher.match(new URL("https://notarxiv.org/abs/2401.12345")), false);
 });
 
 test("htmlToCleanText and csvToMarkdownTable handle noisy HTML, entities, and RFC 4180 CSV", () => {
@@ -882,4 +928,328 @@ test("Review regressions: pre indentation, pipe entity in tables, Notion toggle 
   assert.ok(toggleNotion.text.includes("## Hidden Section"));
   assert.ok(toggleNotion.text.includes("Nested toggle heading content."), "Notion toggle heading children must not be dropped");
   assert.ok(toggleNotion.totalChars > toggleNotion.text.length, "chunk-capped Notion page must report partial totalChars");
+});
+
+test("X / Twitter thread deduplication, quoted cards, X Articles rich text, and silent empty fallback", async () => {
+  const threadResult = await runSiteFetchers(defaultSiteFetchers, {
+    url: "https://x.com/alice/status/2002",
+    title: "Alice on X",
+    max: 10_000,
+    fetchSameSession: async () => null,
+    readPageProbe: async <T,>(probe: SitePageProbe): Promise<T | null> => {
+      assert.equal(probe.kind, "x-thread");
+      return {
+        tweets: [
+          {
+            statusId: "2001",
+            authorName: "Alice Chen",
+            authorHandle: "@alice",
+            timestamp: "2026-12-10T08:00:00Z",
+            text: "Thread part 1: Deterministic reading.",
+          },
+          {
+            statusId: "2002",
+            authorName: "Alice Chen",
+            authorHandle: "@alice",
+            timestamp: "2026-12-10T08:02:00Z",
+            text: "Thread part 2: Quoting the benchmark.",
+            quoted: {
+              authorName: "Bob",
+              authorHandle: "@bob",
+              timestamp: "2026-12-09T12:00:00Z",
+              text: "Latency dropped from 1.9s to 0.2s.",
+            },
+          },
+          {
+            statusId: "2002",
+            authorName: "Alice Chen",
+            authorHandle: "@alice",
+            timestamp: "2026-12-10T08:02:00Z",
+            text: "Thread part 2: Quoting the benchmark.",
+          },
+          {
+            authorName: "Alice Chen",
+            authorHandle: "@alice",
+            text: "Thread part 1:   Deterministic reading.",
+          },
+        ],
+      } as T;
+    },
+  });
+  assert.ok(threadResult);
+  assert.equal(threadResult.fetcherId, "x");
+  assert.ok(threadResult.text.includes("Alice Chen (@alice)"));
+  assert.ok(threadResult.text.includes("[Focal]"));
+  assert.ok(threadResult.text.includes("> Quoted Bob (@bob) · 2026-12-09T12:00:00Z:"));
+  assert.ok(threadResult.text.includes("> Latency dropped from 1.9s to 0.2s."));
+  assert.equal(threadResult.text.match(/Thread part 1/g)?.length, 1);
+  assert.equal(threadResult.text.match(/Thread part 2/g)?.length, 1);
+
+  const articleResult = await runSiteFetchers(defaultSiteFetchers, {
+    url: "https://x.com/i/article/998877",
+    title: "Long Essay",
+    max: 10_000,
+    fetchSameSession: async () => null,
+    readPageProbe: async <T,>(): Promise<T | null> => ({
+      article: {
+        title: "Designing Calm Browsers",
+        authorName: "Alice Chen",
+        authorHandle: "@alice",
+        timestamp: "2026-12-12T10:00:00Z",
+        html: "<h2>Why Structure Matters</h2><p>Clean prose without right-rail clutter.</p>",
+      },
+      tweets: [],
+    } as T),
+  });
+  assert.ok(articleResult);
+  assert.equal(articleResult.title, "Designing Calm Browsers");
+  assert.ok(articleResult.text.includes("# Designing Calm Browsers"));
+  assert.ok(articleResult.text.includes("## Why Structure Matters"));
+  assert.ok(articleResult.text.includes("Clean prose without right-rail clutter."));
+
+  const emptyFallback = await runSiteFetchers(defaultSiteFetchers, {
+    url: "https://mobile.x.com/alice/status/404",
+    title: "Empty X",
+    max: 10_000,
+    fetchSameSession: async () => null,
+    readPageProbe: async () => null,
+  });
+  assert.equal(emptyFallback, null);
+});
+
+test("WeChat Official Account probe, visibility:hidden GET fallback, footer stripping, and silent fallback", async () => {
+  const probeHit = await runSiteFetchers(defaultSiteFetchers, {
+    url: "https://mp.weixin.qq.com/s/WeChatSlug123",
+    title: "Tab Title",
+    max: 10_000,
+    fetchSameSession: async () => {
+      throw new Error("should not fetch when probe succeeds");
+    },
+    readPageProbe: async <T,>(probe: SitePageProbe): Promise<T | null> => {
+      assert.equal(probe.kind, "wechat-article");
+      return {
+        title: "深度长文：浏览器正文直取",
+        author: "工程笔记",
+        publishTime: "2026-12-12 09:30",
+        contentHtml: "<p>第一段核心观点。</p><h2>实现细节</h2><p>即使初始化隐藏也能完整提取。</p><p>喜欢此内容的人还喜欢</p><p>广告推荐文章 A</p>",
+      } as T;
+    },
+  });
+  assert.ok(probeHit);
+  assert.equal(probeHit.fetcherId, "wechat");
+  assert.equal(probeHit.title, "深度长文：浏览器正文直取");
+  assert.ok(probeHit.text.includes("Account: 工程笔记 | Published: 2026-12-12 09:30"));
+  assert.ok(probeHit.text.includes("## 实现细节"));
+  assert.equal(probeHit.text.includes("广告推荐文章 A"), false);
+
+  let fetchedUrl = "";
+  const getFallback = await runSiteFetchers(defaultSiteFetchers, {
+    url: "https://mp.weixin.qq.com/s?__biz=MzA1&mid=42&idx=1&sn=xyz",
+    title: "Fallback WeChat",
+    max: 10_000,
+    fetchSameSession: async req => {
+      fetchedUrl = req.url;
+      return {
+        ok: true,
+        status: 200,
+        url: req.url,
+        contentType: "text/html; charset=utf-8",
+        truncated: true,
+        text: [
+          '<html><body><h1 id="activity-name">嵌套结构文章</h1>',
+          '<a id="js_name">架构专栏</a><em id="publish_time">2026-12-13</em>',
+          '<div id="js_content" style="visibility: hidden; opacity: 0;">',
+          '<div><section><p>嵌套多层容器里的第一段。</p></section><div><p>第二段依然完整保留。</p></div></div>',
+          '<div class="qr_code_pc"><p>PC扫码关注</p></div>',
+          '<div class="reward_area"><p>赞赏作者</p></div>',
+          '<p>微信扫一扫</p><p>关注该公众号</p>',
+          "</div></body></html>",
+        ].join(""),
+      };
+    },
+    readPageProbe: async () => null,
+  });
+  assert.ok(getFallback);
+  assert.equal(fetchedUrl, "https://mp.weixin.qq.com/s?__biz=MzA1&mid=42&idx=1&sn=xyz");
+  assert.equal(getFallback.title, "嵌套结构文章");
+  assert.ok(getFallback.text.includes("嵌套多层容器里的第一段。"));
+  assert.ok(getFallback.text.includes("第二段依然完整保留。"));
+  assert.equal(getFallback.text.includes("PC扫码关注"), false);
+  assert.equal(getFallback.text.includes("赞赏作者"), false);
+  assert.equal(getFallback.text.includes("关注该公众号"), false);
+  assert.ok(getFallback.totalChars > getFallback.text.length, "truncated WeChat fetch must report partial totalChars");
+
+  assert.equal(extractElementInnerHtmlById('<div id="js_content"><div>A</div><div>B</div></div><div>Outside</div>', "js_content"), "<div>A</div><div>B</div>");
+  assert.equal(stripWeChatFooters("正文第一段\n正文第二段\n阅读原文\n赞赏"), "正文第一段\n正文第二段");
+
+  const missingContent = await runSiteFetchers(defaultSiteFetchers, {
+    url: "https://mp.weixin.qq.com/s/deletedArticle",
+    title: "Deleted",
+    max: 10_000,
+    fetchSameSession: async req => okResponse(req.url, "<html><body><p>该内容已被发布者删除</p></body></html>", "text/html"),
+    readPageProbe: async () => null,
+  });
+  assert.equal(missingContent, null);
+});
+
+test("Zhihu question/answers (uncollapsed, featured order, 20-answer cap), Zhuanlan article, and silent fallback", async () => {
+  const manyAnswers: Record<string, unknown> = {};
+  for (let i = 1; i <= 23; i++) {
+    manyAnswers[String(i)] = {
+      id: i,
+      question: { id: 1001 },
+      author: { name: `User${i}` },
+      voteupCount: i * 10,
+      updatedTime: 1733000000,
+      content: `<p>Full uncollapsed answer body #${i} beyond fold.</p>`,
+    };
+  }
+  const questionRes = await runSiteFetchers(defaultSiteFetchers, {
+    url: "https://www.zhihu.com/question/1001/answer/5",
+    title: "Zhihu Q",
+    max: 50_000,
+    fetchSameSession: async () => null,
+    readPageProbe: async <T,>(probe: SitePageProbe): Promise<T | null> => {
+      assert.equal(probe.kind, "zhihu-initial-data");
+      return {
+        initialState: {
+          entities: {
+            questions: {
+              "1001": {
+                id: 1001,
+                title: "如何评价确定性站点抓取？",
+                detail: "<p>希望能绕过登录弹窗和展开全文。</p>",
+                answerCount: 23,
+              },
+            },
+            answers: manyAnswers,
+          },
+        },
+      } as T;
+    },
+  });
+  assert.ok(questionRes);
+  assert.equal(questionRes.fetcherId, "zhihu");
+  assert.equal(questionRes.title, "如何评价确定性站点抓取？");
+  assert.ok(questionRes.text.includes("希望能绕过登录弹窗和展开全文。"));
+  assert.ok(questionRes.text.includes("User5 (50 upvotes, 2024-11-30) [Featured]"));
+  assert.ok(questionRes.text.indexOf("answer body #5") < questionRes.text.indexOf("answer body #23"));
+  assert.equal(questionRes.text.match(/### Answer /g)?.length, 20);
+  assert.ok(questionRes.totalChars > questionRes.text.length, "20-answer cap must mark result partial");
+
+  const zhuanlanRes = await runSiteFetchers(defaultSiteFetchers, {
+    url: "https://zhuanlan.zhihu.com/p/889900",
+    title: "Zhuanlan",
+    max: 10_000,
+    fetchSameSession: async () => null,
+    readPageProbe: async <T,>(): Promise<T | null> => ({
+      initialState: {
+        entities: {
+          articles: {
+            "889900": {
+              id: 889900,
+              title: "专栏技术深度复盘",
+              author: { name: "专栏作者" },
+              voteupCount: 321,
+              updated: 1733500000,
+              content: "<h2>背景</h2><p>这是完整的专栏正文。</p>",
+            },
+          },
+        },
+      },
+    } as T),
+  });
+  assert.ok(zhuanlanRes);
+  assert.equal(zhuanlanRes.title, "专栏技术深度复盘");
+  assert.ok(zhuanlanRes.text.includes("Author: 专栏作者 | Upvotes: 321"));
+  assert.ok(zhuanlanRes.text.includes("## 背景"));
+  assert.ok(zhuanlanRes.text.includes("这是完整的专栏正文。"));
+
+  const emptyZhihu = await runSiteFetchers(defaultSiteFetchers, {
+    url: "https://www.zhihu.com/question/404",
+    title: "Empty Zhihu",
+    max: 10_000,
+    fetchSameSession: async () => null,
+    readPageProbe: async () => null,
+  });
+  assert.equal(emptyZhihu, null);
+});
+
+test("arXiv /abs and /html extraction, LaTeX math noise cleaning, GET fallback, and partial handling", async () => {
+  const absHtml = [
+    "<html><body>",
+    '<h1 class="title mathjax"><span class="descriptor">Title:</span>Fast Deterministic Reading</h1>',
+    '<div class="authors"><span class="descriptor">Authors:</span><a href="/a/1">Alice Smith</a>, <a href="/a/2">Bob Lee</a></div>',
+    '<div class="dateline">[Submitted on 10 Dec 2026]</div>',
+    '<table><tr><td class="tablecell comments">12 pages, 4 figures</td></tr>',
+    '<tr><td class="tablecell subjects">Computation and Language (cs.CL)</td></tr></table>',
+    '<blockquote class="abstract mathjax"><span class="descriptor">Abstract:</span>We present a low-latency reader for structured web pages.</blockquote>',
+    '<a href="/html/2612.01234">HTML</a>',
+    "</body></html>",
+  ].join("");
+
+  const absRes = await runSiteFetchers(defaultSiteFetchers, {
+    url: "https://arxiv.org/abs/2612.01234",
+    title: "[2612.01234]",
+    max: 10_000,
+    fetchSameSession: async req => okResponse(req.url, absHtml, "text/html"),
+    readPageProbe: async () => null,
+  });
+  assert.ok(absRes);
+  assert.equal(absRes.fetcherId, "arxiv");
+  assert.equal(absRes.title, "Fast Deterministic Reading");
+  assert.ok(absRes.text.includes("# Fast Deterministic Reading"));
+  assert.equal(absRes.text.includes("Title:Fast"), false);
+  assert.ok(absRes.text.includes("Authors: Alice Smith, Bob Lee"));
+  assert.ok(absRes.text.includes("Submitted: [Submitted on 10 Dec 2026]"));
+  assert.ok(absRes.text.includes("Subjects: Computation and Language (cs.CL)"));
+  assert.ok(absRes.text.includes("Comments: 12 pages, 4 figures"));
+  assert.ok(absRes.text.includes("We present a low-latency reader for structured web pages."));
+  assert.deepEqual(absRes.links, [
+    { text: "PDF", href: "https://arxiv.org/pdf/2612.01234" },
+    { text: "HTML", href: "https://arxiv.org/html/2612.01234" },
+  ]);
+
+  const noisyLatexHtml = [
+    '<article class="ltx_document">',
+    '<nav class="ltx_TOC"><ul><li>TOC Noise</li></ul></nav>',
+    '<h1 class="ltx_title ltx_title_document">Scaling Sparse Readers</h1>',
+    '<div class="ltx_authors"><span class="ltx_personname">Carol Wu</span><span class="ltx_personname">Dan Park</span></div>',
+    '<div class="ltx_abstract"><h6>Abstract</h6><p>We verify bounds <math alttext="a &lt; b &lt; c"><semantics><mrow><mi>a</mi><mo>&lt;</mo><mi>b</mi></mrow><annotation encoding="application/x-tex">a &lt; b &lt; c</annotation><annotation encoding="application/x-llamapun">italic_a less italic_b</annotation></semantics></math> cleanly.</p></div>',
+    '<section class="ltx_section"><h2>1 Introduction</h2><p>Energy satisfies <math><semantics><mrow><mi>E</mi><mo>=</mo><mi>m</mi><msup><mi>c</mi><mn>2</mn></msup></mrow><annotation encoding="application/x-tex">E = mc^{2}</annotation><annotation encoding="application/x-llamapun">italic_E = italic_m italic_c start_POSTSUPERSCRIPT 2 end_POSTSUPERSCRIPT</annotation></semantics></math> in all frames.</p></section>',
+    "</article>",
+  ].join("");
+
+  const htmlRes = await runSiteFetchers(defaultSiteFetchers, {
+    url: "https://arxiv.org/html/2612.01234v1",
+    title: "Scaling Sparse Readers",
+    max: 10_000,
+    fetchSameSession: async req => ({ ...okResponse(req.url, noisyLatexHtml, "text/html"), truncated: true }),
+    readPageProbe: async () => null,
+  });
+  assert.ok(htmlRes);
+  assert.equal(htmlRes.title, "Scaling Sparse Readers");
+  assert.ok(htmlRes.text.includes("Authors: Carol Wu, Dan Park"));
+  assert.ok(htmlRes.text.includes("We verify bounds a < b < c cleanly."));
+  assert.ok(htmlRes.text.includes("## 1 Introduction"));
+  assert.ok(htmlRes.text.includes("Energy satisfies E = mc^{2} in all frames."));
+  assert.equal(htmlRes.text.includes("italic_E"), false);
+  assert.equal(htmlRes.text.includes("start_POSTSUPERSCRIPT"), false);
+  assert.equal(htmlRes.text.includes("TOC Noise"), false);
+  assert.ok(htmlRes.totalChars > htmlRes.text.length, "truncated arXiv HTML must report partial totalChars");
+
+  const mathFallback = htmlToCleanText(
+    cleanArxivMathHtml('<p>Check <math><semantics><mrow><mi>x</mi><mo>+</mo><mn>1</mn></mrow><annotation encoding="application/x-llamapun">italic_x + 1</annotation></semantics></math></p>'),
+  );
+  assert.ok(mathFallback.includes("x+1"));
+  assert.equal(mathFallback.includes("italic_x"), false);
+
+  const emptyArxiv = await runSiteFetchers(defaultSiteFetchers, {
+    url: "https://export.arxiv.org/abs/2612.99999",
+    title: "Not Found",
+    max: 10_000,
+    fetchSameSession: async () => null,
+    readPageProbe: async () => null,
+  });
+  assert.equal(emptyArxiv, null);
 });

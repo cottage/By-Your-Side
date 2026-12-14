@@ -1,0 +1,200 @@
+import { htmlToCleanText } from "./text-utils.js";
+import type { SiteFetchContext, SiteFetchResult, SiteFetcher } from "./types.js";
+
+type ParsedXRoute =
+  | { kind: "status"; handle: string; statusId: string }
+  | { kind: "article"; handle: string; articleId: string };
+
+interface QuotedTweet {
+  authorName?: string;
+  authorHandle?: string;
+  timestamp?: string;
+  text: string;
+}
+
+interface TweetItem {
+  statusId?: string;
+  authorName?: string;
+  authorHandle?: string;
+  timestamp?: string;
+  text: string;
+  quoted?: QuotedTweet;
+}
+
+interface XArticleItem {
+  title?: string;
+  authorName?: string;
+  authorHandle?: string;
+  timestamp?: string;
+  body: string;
+}
+
+const X_HOSTS = new Set(["x.com", "www.x.com", "twitter.com", "www.twitter.com", "mobile.x.com"]);
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+function cleanStr(value: unknown): string {
+  return typeof value === "string"
+    ? value.replace(/\r\n?/g, "\n").replace(/[ \t\u00A0]+/g, " ").replace(/ *\n */g, "\n").replace(/\n{3,}/g, "\n\n").trim()
+    : "";
+}
+
+function cleanSingleLine(value: unknown): string {
+  return typeof value === "string" ? value.replace(/\s+/g, " ").trim() : "";
+}
+
+function parseXRoute(url: URL): ParsedXRoute | null {
+  if (!X_HOSTS.has(url.hostname.toLowerCase())) return null;
+  const statusMatch = /^\/([^/]+)\/status\/(\d+)(?:\/(?:photo|video)\/\d+)?\/?$/i.exec(url.pathname);
+  if (statusMatch) {
+    return { kind: "status", handle: statusMatch[1]!, statusId: statusMatch[2]! };
+  }
+  const articleMatch = /^\/([^/]+)\/article\/(\d+)\/?$/i.exec(url.pathname);
+  if (articleMatch) {
+    return { kind: "article", handle: articleMatch[1]!, articleId: articleMatch[2]! };
+  }
+  return null;
+}
+
+function formatAuthorLabel(name?: string, handle?: string): string {
+  if (name && handle && name.toLowerCase() !== handle.toLowerCase()) return `${name} (${handle})`;
+  return name || handle || "Unknown";
+}
+
+function parseQuoted(raw: unknown): QuotedTweet | undefined {
+  if (!isRecord(raw)) return undefined;
+  const text = cleanStr(raw.text);
+  if (!text) return undefined;
+  const authorName = cleanSingleLine(raw.authorName) || undefined;
+  const authorHandle = cleanSingleLine(raw.authorHandle) || undefined;
+  const timestamp = cleanSingleLine(raw.timestamp) || undefined;
+  return { authorName, authorHandle, timestamp, text };
+}
+
+function parseArticle(raw: unknown): XArticleItem | null {
+  if (!isRecord(raw)) return null;
+  const html = typeof raw.html === "string" ? raw.html : "";
+  const cleanedHtml = html ? htmlToCleanText(html) : "";
+  const body = cleanedHtml || cleanStr(raw.text);
+  if (!body) return null;
+  const title = cleanSingleLine(raw.title) || undefined;
+  const authorName = cleanSingleLine(raw.authorName) || undefined;
+  const authorHandle = cleanSingleLine(raw.authorHandle) || undefined;
+  const timestamp = cleanSingleLine(raw.timestamp) || undefined;
+  return { title, authorName, authorHandle, timestamp, body };
+}
+
+function dedupeKey(tweet: TweetItem): string {
+  const handle = (tweet.authorHandle ?? tweet.authorName ?? "").toLowerCase();
+  const body = tweet.text.replace(/\s+/g, " ").trim().toLowerCase();
+  const quoted = (tweet.quoted?.text ?? "").replace(/\s+/g, " ").trim().toLowerCase();
+  return `${handle}|${body}|${quoted}`;
+}
+
+function parseTweets(raw: unknown): TweetItem[] {
+  if (!Array.isArray(raw)) return [];
+  const seenIds = new Set<string>();
+  const seenContent = new Set<string>();
+  const out: TweetItem[] = [];
+
+  for (const item of raw) {
+    if (!isRecord(item)) continue;
+    const text = cleanStr(item.text);
+    const quoted = parseQuoted(item.quoted);
+    if (!text && !quoted) continue;
+
+    const statusId = cleanSingleLine(item.statusId) || undefined;
+    const authorName = cleanSingleLine(item.authorName) || undefined;
+    const authorHandle = cleanSingleLine(item.authorHandle) || undefined;
+    const timestamp = cleanSingleLine(item.timestamp) || undefined;
+    const parsed: TweetItem = { statusId, authorName, authorHandle, timestamp, text, quoted };
+
+    if (statusId && seenIds.has(statusId)) continue;
+    const key = dedupeKey(parsed);
+    if (seenContent.has(key)) continue;
+
+    if (statusId) seenIds.add(statusId);
+    seenContent.add(key);
+    out.push(parsed);
+  }
+  return out;
+}
+
+function formatTweetBlock(tweet: TweetItem, isFocal: boolean): string {
+  const lines: string[] = [];
+  const author = formatAuthorLabel(tweet.authorName, tweet.authorHandle);
+  const metaParts = [author];
+  if (tweet.timestamp) metaParts.push(tweet.timestamp);
+  const focalTag = isFocal ? " [Focal]" : "";
+  lines.push(`## ${metaParts.join(" · ")}${focalTag}`);
+  if (tweet.text) lines.push(tweet.text);
+  if (tweet.quoted) {
+    const quoteAuthor = formatAuthorLabel(tweet.quoted.authorName, tweet.quoted.authorHandle);
+    const quoteHeader = tweet.quoted.timestamp ? `${quoteAuthor} · ${tweet.quoted.timestamp}` : quoteAuthor;
+    const quotedLines = tweet.quoted.text.split("\n").map(line => `> ${line}`);
+    lines.push(`> Quoted ${quoteHeader}:\n${quotedLines.join("\n")}`);
+  }
+  return lines.join("\n\n");
+}
+
+function buildTitleFromTweet(tweet: TweetItem, fallbackTitle: string): string {
+  if (fallbackTitle.trim()) return fallbackTitle.trim();
+  const author = formatAuthorLabel(tweet.authorName, tweet.authorHandle);
+  const snippet = (tweet.text || tweet.quoted?.text || "").split("\n")[0]?.slice(0, 80) ?? "";
+  return snippet ? `${author}: ${snippet}` : author;
+}
+
+export const xFetcher: SiteFetcher = {
+  id: "x",
+  match(url: URL): boolean {
+    return parseXRoute(url) !== null;
+  },
+  async fetch(ctx: SiteFetchContext): Promise<SiteFetchResult | null> {
+    const route = parseXRoute(ctx.url);
+    if (!route) return null;
+
+    const probed = await ctx.readPageProbe<unknown>({ kind: "x-thread" });
+    if (!isRecord(probed)) return null;
+
+    const article = parseArticle(probed.article);
+    const tweets = parseTweets(probed.tweets);
+    if (!article && tweets.length === 0) return null;
+
+    const sections: string[] = [];
+    if (article) {
+      const heading = article.title || ctx.title || "X Article";
+      sections.push(`# ${heading}`);
+      const meta: string[] = [];
+      if (article.authorName || article.authorHandle) {
+        meta.push(`Author: ${formatAuthorLabel(article.authorName, article.authorHandle)}`);
+      }
+      if (article.timestamp) meta.push(`Published: ${article.timestamp}`);
+      if (meta.length) sections.push(meta.join(" | "));
+      sections.push(article.body);
+
+      const extraTweets = tweets.filter(t => !t.text || !article.body.includes(t.text));
+      if (extraTweets.length) {
+        const focalId = route.kind === "status" ? route.statusId : undefined;
+        sections.push(extraTweets.map(t => formatTweetBlock(t, Boolean(focalId && t.statusId === focalId))).join("\n\n"));
+      }
+      return {
+        text: sections.join("\n\n"),
+        title: article.title || ctx.title || heading,
+        fetcherId: "x",
+      };
+    }
+
+    const focalId = route.kind === "status" ? route.statusId : undefined;
+    const focalTweet = (focalId ? tweets.find(t => t.statusId === focalId) : undefined) ?? tweets[0]!;
+    const markFocal = tweets.length > 1;
+    const rendered = tweets.map(t => formatTweetBlock(t, markFocal && t === focalTweet));
+
+    return {
+      text: rendered.join("\n\n"),
+      title: buildTitleFromTweet(focalTweet, ctx.title),
+      fetcherId: "x",
+    };
+  },
+};

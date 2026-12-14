@@ -10,11 +10,15 @@ import {
   type SitePageProbe,
 } from "../../../../../shared/site-fetchers/index.js";
 import {
+  probeArxivPage,
   probeFeishuState,
   probeGitHubEmbedded,
   probeNotionState,
   probeShadowErrors,
+  probeWeChatArticle,
+  probeXThread,
   probeYuqueState,
+  probeZhihuInitialData,
 } from "./probes.js";
 
 const SITE_FETCH_MAX_BYTES = 512 * 1024;
@@ -25,6 +29,10 @@ const PROBE_SPECS: Record<SitePageProbe["kind"], { world: "ISOLATED" | "MAIN"; f
   "yuque-state": { world: "MAIN", func: probeYuqueState },
   "github-embedded": { world: "ISOLATED", func: probeGitHubEmbedded },
   "notion-state": { world: "MAIN", func: probeNotionState },
+  "x-thread": { world: "ISOLATED", func: probeXThread },
+  "wechat-article": { world: "ISOLATED", func: probeWeChatArticle },
+  "zhihu-initial-data": { world: "ISOLATED", func: probeZhihuInitialData },
+  "arxiv-page": { world: "ISOLATED", func: probeArxivPage },
 };
 
 function sanitizeHeaders(raw?: Record<string, string>): Record<string, string> {

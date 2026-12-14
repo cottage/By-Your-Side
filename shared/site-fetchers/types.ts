@@ -22,7 +22,11 @@ export type SitePageProbe =
   | { kind: "feishu-state" }
   | { kind: "yuque-state" }
   | { kind: "github-embedded" }
-  | { kind: "notion-state" };
+  | { kind: "notion-state" }
+  | { kind: "x-thread" }
+  | { kind: "wechat-article" }
+  | { kind: "zhihu-initial-data" }
+  | { kind: "arxiv-page" };
 
 export interface SiteFetchContext {
   url: URL;
