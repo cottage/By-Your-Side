@@ -41,6 +41,52 @@ function readElementsInPage(selector: string, limit: number): ElementsReply {
       return ok;
     };
 
+    const readIframeSummary = (element: Element): { src?: string; frameTitle?: string; crossOrigin: boolean } => {
+      const frame = element as HTMLIFrameElement;
+      const hasSrcdoc = frame.hasAttribute("srcdoc");
+      const rawSrc = frame.getAttribute("src")?.trim() ?? "";
+      let src: string | undefined;
+      let crossOrigin = false;
+
+      if (hasSrcdoc) {
+        src = "srcdoc";
+      } else if (!rawSrc) {
+        src = "about:blank";
+      } else {
+        try {
+          const parsed = new URL(rawSrc, document.baseURI);
+          if (parsed.protocol === "http:" || parsed.protocol === "https:") {
+            src = `${parsed.origin}${parsed.pathname}`.slice(0, 240);
+            if (parsed.origin !== location.origin) crossOrigin = true;
+          } else if (parsed.protocol === "about:") {
+            src = `about:${parsed.pathname}`.slice(0, 240);
+          } else if (parsed.protocol === "blob:") {
+            src = (parsed.origin && parsed.origin !== "null" ? `blob:${parsed.origin}` : "blob:").slice(0, 240);
+          } else {
+            src = parsed.protocol;
+          }
+        } catch {
+          src = undefined;
+        }
+      }
+
+      if (!crossOrigin) {
+        try {
+          const doc = frame.contentDocument;
+          // WHY: Chromium returns null for cross-origin iframe.contentDocument instead of throwing; probing contentWindow.document detects cross-origin redirects and opaque sandboxed frames.
+          if (!doc && frame.contentWindow) void frame.contentWindow.document;
+        } catch {
+          crossOrigin = true;
+        }
+      }
+
+      const rawTitle = (frame.getAttribute("title") || frame.getAttribute("aria-label") || "").replace(/\s+/g, " ").trim().slice(0, 120);
+      const out: { src?: string; frameTitle?: string; crossOrigin: boolean } = { crossOrigin };
+      if (src) out.src = src;
+      if (rawTitle) out.frameTitle = rawTitle;
+      return out;
+    };
+
     const elements: ElementSummary[] = Array.from(matches).slice(0, limit).map((element, index) => {
       const tagName = String(element.tagName || "").toLowerCase();
       const text = String(element.textContent ?? "").trim().slice(0, 200);
@@ -99,6 +145,13 @@ function readElementsInPage(selector: string, limit: number): ElementsReply {
       if (target) summary.target = target;
 
       if (scopeLabels.length) summary.scopeLabels = scopeLabels;
+
+      if (tagName === "iframe") {
+        const frame = readIframeSummary(element);
+        if (frame.src !== undefined) summary.src = frame.src;
+        if (frame.frameTitle !== undefined) summary.frameTitle = frame.frameTitle;
+        summary.crossOrigin = frame.crossOrigin;
+      }
 
       return summary;
     });

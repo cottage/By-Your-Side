@@ -1,4 +1,4 @@
-import { getQuickJS, type QuickJSDeferredPromise, type QuickJSHandle } from "quickjs-emscripten";
+import { getQuickJS, type QuickJSContext, type QuickJSDeferredPromise, type QuickJSHandle } from "quickjs-emscripten";
 import { TOOL_NAMES, type ToolName } from "../../shared/protocol.js";
 import { FETCH_MAX_BYTES } from "../../shared/fetch.js";
 import { redactUrlCredentials } from "../../shared/network.js";
@@ -145,10 +145,331 @@ const isFields = (value: unknown): value is Record<string, unknown> => !!value &
 
 const message = (error: unknown) => error instanceof Error ? error.message : String(error);
 
-function programSource(options: ProgramOptions): string {
+type JsToken = { kind: "id" | "lit" | "p"; text: string; start: number; end: number; line: number };
+
+const REGEX_BEFORE_WORDS = new Set(["return", "case", "throw", "typeof", "in", "instanceof", "of", "delete", "void", "yield", "await", "else", "do", "new"]);
+const CONDITIONAL_PAREN_WORDS = new Set(["if", "while", "for", "with"]);
+const TWO_CHAR_PUNCT = new Set(["=>", "++", "--", "&&", "||", "??", "?."]);
+const ID_START = /[\p{ID_Start}$_]/u;
+const ID_CONTINUE = /[\p{ID_Continue}$]/u;
+
+function scanQuoted(code: string, start: number, quote: string): { end: number; lines: number } {
+  let i = start + 1;
+  let lines = 0;
+
+  while (i < code.length) {
+    const ch = code[i]!;
+    if (ch === "\\") {
+      if (code[i + 1] === "\n") lines++;
+      i += 2;
+      continue;
+    }
+    if (ch === "\n") lines++;
+    if (ch === quote) return { end: i + 1, lines };
+    i++;
+  }
+
+  return { end: i, lines };
+}
+
+function scanTemplateChunk(code: string, start: number): { end: number; lines: number; opensExpr: boolean } {
+  let i = start;
+  let lines = 0;
+
+  while (i < code.length) {
+    const ch = code[i]!;
+    if (ch === "\\") {
+      if (code[i + 1] === "\n") lines++;
+      i += 2;
+      continue;
+    }
+    if (ch === "`") return { end: i + 1, lines, opensExpr: false };
+    if (ch === "$" && code[i + 1] === "{") return { end: i + 2, lines, opensExpr: true };
+    if (ch === "\n") lines++;
+    i++;
+  }
+
+  return { end: i, lines, opensExpr: false };
+}
+
+function scanRegexLiteral(code: string, start: number): number {
+  let i = start + 1;
+  let inClass = false;
+
+  while (i < code.length) {
+    const ch = code[i]!;
+    if (ch === "\n" || ch === "\r") return -1;
+    if (ch === "\\") {
+      if (i + 1 >= code.length || code[i + 1] === "\n" || code[i + 1] === "\r") return -1;
+      i += 2;
+      continue;
+    }
+    if (ch === "[") inClass = true;
+    else if (ch === "]") inClass = false;
+    else if (ch === "/" && !inClass) {
+      i++;
+      while (i < code.length && /[a-z]/i.test(code[i]!)) i++;
+      return i;
+    }
+    i++;
+  }
+
+  return -1;
+}
+
+function canStartRegex(tokens: readonly JsToken[]): boolean {
+  const prev = tokens.at(-1);
+  if (!prev) return true;
+  if (prev.kind === "lit") return false;
+  if (prev.kind === "id") return tokens.at(-2)?.text !== "." && REGEX_BEFORE_WORDS.has(prev.text);
+  if (prev.text === "]" || prev.text === "++" || prev.text === "--") return false;
+  if (prev.text !== ")") return true;
+
+  let depth = 1;
+  for (let i = tokens.length - 2; i >= 0; i--) {
+    const t = tokens[i]!.text;
+    if (t === ")") depth++;
+    else if (t === "(") {
+      depth--;
+      if (depth === 0) {
+        const before = tokens[i - 1];
+        return !!before && before.kind === "id" && CONDITIONAL_PAREN_WORDS.has(before.text);
+      }
+    }
+  }
+  return false;
+}
+
+function tokenizeJs(code: string): JsToken[] {
+  const tokens: JsToken[] = [];
+  const templateBraceDepths: number[] = [];
+  let braceDepth = 0;
+  let line = 1;
+  let i = 0;
+
+  while (i < code.length) {
+    const ch = code[i]!;
+    if (ch === "\n") { line++; i++; continue; }
+    if (/\s/.test(ch)) { i++; continue; }
+
+    if (ch === "/" && code[i + 1] === "/") {
+      const nl = code.indexOf("\n", i + 2);
+      i = nl < 0 ? code.length : nl;
+      continue;
+    }
+
+    if (ch === "/" && code[i + 1] === "*") {
+      const close = code.indexOf("*/", i + 2);
+      const end = close < 0 ? code.length : close + 2;
+      for (let k = i + 2; k < end; k++) if (code[k] === "\n") line++;
+      i = end;
+      continue;
+    }
+
+    if (ch === "'" || ch === '"') {
+      const scanned = scanQuoted(code, i, ch);
+      tokens.push({ kind: "lit", text: ch, start: i, end: scanned.end, line });
+      line += scanned.lines;
+      i = scanned.end;
+      continue;
+    }
+
+    if (ch === "`") {
+      const scanned = scanTemplateChunk(code, i + 1);
+      tokens.push({ kind: "lit", text: "`", start: i, end: scanned.end, line });
+      line += scanned.lines;
+      if (scanned.opensExpr) {
+        templateBraceDepths.push(braceDepth);
+        braceDepth++;
+        tokens.push({ kind: "p", text: "{", start: scanned.end - 1, end: scanned.end, line });
+      }
+      i = scanned.end;
+      continue;
+    }
+
+    if (ch === "}" && templateBraceDepths.at(-1) === braceDepth - 1) {
+      braceDepth--;
+      templateBraceDepths.pop();
+      tokens.push({ kind: "p", text: "}", start: i, end: i + 1, line });
+      const scanned = scanTemplateChunk(code, i + 1);
+      tokens.push({ kind: "lit", text: "`", start: i + 1, end: scanned.end, line });
+      line += scanned.lines;
+      if (scanned.opensExpr) {
+        templateBraceDepths.push(braceDepth);
+        braceDepth++;
+        tokens.push({ kind: "p", text: "{", start: scanned.end - 1, end: scanned.end, line });
+      }
+      i = scanned.end;
+      continue;
+    }
+
+    if (ch === "/" && canStartRegex(tokens)) {
+      const end = scanRegexLiteral(code, i);
+      if (end > 0) {
+        tokens.push({ kind: "lit", text: "/", start: i, end, line });
+        i = end;
+        continue;
+      }
+    }
+
+    if (ID_START.test(ch)) {
+      const start = i++;
+      while (i < code.length && ID_CONTINUE.test(code[i]!)) i++;
+      tokens.push({ kind: "id", text: code.slice(start, i), start, end: i, line });
+      continue;
+    }
+
+    if (/[0-9]/.test(ch)) {
+      const start = i++;
+      while (i < code.length && /[0-9a-zA-Z._]/.test(code[i]!)) i++;
+      tokens.push({ kind: "lit", text: "0", start, end: i, line });
+      continue;
+    }
+
+    const two = code.slice(i, i + 2);
+    if (TWO_CHAR_PUNCT.has(two)) {
+      tokens.push({ kind: "p", text: two, start: i, end: i + 2, line });
+      i += 2;
+      continue;
+    }
+
+    if (ch === "{") braceDepth++;
+    else if (ch === "}") braceDepth--;
+    tokens.push({ kind: "p", text: ch, start: i, end: i + 1, line });
+    i++;
+  }
+
+  return tokens;
+}
+
+function matchClose(tokens: readonly JsToken[], open: number, hi: number): number {
+  const stack: string[] = [];
+
+  for (let i = open; i < hi; i++) {
+    const t = tokens[i]!.text;
+    if (t === "(") stack.push(")");
+    else if (t === "{") stack.push("}");
+    else if (t === "[") stack.push("]");
+    else if (t === ")" || t === "}" || t === "]") {
+      if (stack.pop() !== t) return -1;
+      if (stack.length === 0) return i;
+    }
+  }
+
+  return -1;
+}
+
+function classifyFunctionKeyword(tokens: readonly JsToken[], lo: number, hi: number, allowCrockfordIife: boolean): "function" | "iife" | "body" | null {
+  const isAsyncFn = tokens[lo]!.kind === "id" && tokens[lo]!.text === "async"
+    && tokens[lo + 1]?.kind === "id" && tokens[lo + 1]!.text === "function"
+    && tokens[lo]!.line === tokens[lo + 1]!.line;
+  const isFn = tokens[lo]!.kind === "id" && tokens[lo]!.text === "function";
+  if (!isFn && !isAsyncFn) return null;
+
+  let p = isAsyncFn ? lo + 2 : lo + 1;
+  if (tokens[p]?.text === "*") return "body";
+  if (tokens[p]?.kind === "id") p++;
+  if (tokens[p]?.text !== "(") return "body";
+  const paramsEnd = matchClose(tokens, p, hi);
+  if (paramsEnd < 0 || tokens[paramsEnd + 1]?.text !== "{") return "body";
+  const bodyEnd = matchClose(tokens, paramsEnd + 1, hi);
+  if (bodyEnd < 0) return "body";
+  if (bodyEnd === hi - 1) return "function";
+  if (allowCrockfordIife && tokens[bodyEnd + 1]?.text === "(" && matchClose(tokens, bodyEnd + 1, hi) === hi - 1) return "iife";
+  return "body";
+}
+
+function classifyArrowFunction(tokens: readonly JsToken[], lo: number, hi: number): "function" | "body" {
+  let p = lo;
+  if (tokens[p]!.kind === "id" && tokens[p]!.text === "async" && p + 1 < hi && tokens[p]!.line === tokens[p + 1]!.line && tokens[p + 1]!.text !== "=>") {
+    p++;
+  }
+
+  let bodyStart = -1;
+  if (tokens[p]?.text === "(") {
+    const paramsEnd = matchClose(tokens, p, hi);
+    if (paramsEnd >= 0 && tokens[paramsEnd + 1]?.text === "=>" && tokens[paramsEnd]!.line === tokens[paramsEnd + 1]!.line) {
+      bodyStart = paramsEnd + 2;
+    }
+  } else if (tokens[p]?.kind === "id" && tokens[p + 1]?.text === "=>" && tokens[p]!.line === tokens[p + 1]!.line) {
+    bodyStart = p + 2;
+  }
+
+  if (bodyStart < 0 || bodyStart >= hi) return "body";
+  if (tokens[bodyStart]!.text === "{") return matchClose(tokens, bodyStart, hi) === hi - 1 ? "function" : "body";
+
+  let depth = 0;
+  for (let i = bodyStart; i < hi; i++) {
+    const t = tokens[i]!.text;
+    if (t === "(" || t === "{" || t === "[") depth++;
+    else if (t === ")" || t === "}" || t === "]") {
+      depth--;
+      if (depth < 0) return "body";
+    } else if (depth === 0 && (t === ";" || t === ",")) {
+      return "body";
+    }
+  }
+
+  return depth === 0 ? "function" : "body";
+}
+
+function classifyTokenRange(tokens: readonly JsToken[], lo: number, hi: number, allowCrockfordIife: boolean): "function" | "iife" | "body" {
+  while (lo < hi && tokens[lo]!.text === "(") {
+    const close = matchClose(tokens, lo, hi);
+    if (close < 0) return "body";
+    if (close === hi - 1) {
+      lo++;
+      hi--;
+      allowCrockfordIife = true;
+      continue;
+    }
+    if (tokens[close + 1]?.text === "(" && matchClose(tokens, close + 1, hi) === hi - 1) {
+      return classifyTokenRange(tokens, lo + 1, close, true) === "function" ? "iife" : "body";
+    }
+    break;
+  }
+
+  if (lo >= hi) return "body";
+  return classifyFunctionKeyword(tokens, lo, hi, allowCrockfordIife) ?? classifyArrowFunction(tokens, lo, hi);
+}
+
+type TopLevelProgramForm = { kind: "function" | "iife"; expression: string } | { kind: "body" };
+
+function classifyTopLevelProgram(code: string): TopLevelProgramForm {
+  const tokens = tokenizeJs(code);
+  let hi = tokens.length;
+  while (hi > 0 && tokens[hi - 1]!.text === ";") hi--;
+  if (hi === 0) return { kind: "body" };
+
+  const kind = classifyTokenRange(tokens, 0, hi, false);
+  if (kind === "body") return { kind: "body" };
+  return { kind, expression: code.slice(0, tokens[hi - 1]!.end) };
+}
+
+function canCompileExpression(vm: Pick<QuickJSContext, "evalCode">, expression: string): boolean {
+  // WHY: wrapping in an uninvoked arrow parses the expression with QuickJS without executing user code, catching ASI multi-statement fallbacks and syntax errors.
+  const probe = vm.evalCode(`()=>(\n${expression}\n)`);
+  if (probe.error) {
+    probe.error.dispose();
+    return false;
+  }
+  probe.value.dispose();
+  return true;
+}
+
+function programSource(options: ProgramOptions, vm?: Pick<QuickJSContext, "evalCode">): string {
   const input = options.input === undefined ? undefined : JSON.stringify(options.input);
   if (options.input !== undefined && input === undefined) throw new Error("Browser program input must be JSON-serializable");
   const declaration = input === undefined ? "" : `const input=JSON.parse(${JSON.stringify(input)});`;
+  const form = classifyTopLevelProgram(options.code);
+
+  if (form.kind !== "body" && (!vm || canCompileExpression(vm, form.expression))) {
+    if (form.kind === "function") {
+      const arg = input === undefined ? "" : "input";
+      return `(async()=>{${declaration}const value=await(\n${form.expression}\n)(${arg});return JSON.stringify(value===undefined?null:value);})()`;
+    }
+    return `(async()=>{${declaration}const value=await(\n${form.expression}\n);return JSON.stringify(value===undefined?null:value);})()`;
+  }
 
   return `(async()=>{${declaration}const value=await(async()=>{\n${options.code}\n})();return JSON.stringify(value===undefined?null:value);})()`;
 }
@@ -801,6 +1122,7 @@ export async function runBrowserProgram(options: ProgramOptions): Promise<{
   consoleUsed.dispose();
 
   try {
+    cpuDeadline = Date.now() + 100;
     const bootstrap = vm.evalCode(`{
       const call=globalThis.__browserCall; delete globalThis.__browserCall;
       const consoleUsed=globalThis.__consoleUsed; delete globalThis.__consoleUsed;
@@ -814,7 +1136,8 @@ export async function runBrowserProgram(options: ProgramOptions): Promise<{
 
     vm.unwrapResult(bootstrap).dispose();
     guard();
-    const source = programSource(options);
+    cpuDeadline = Date.now() + 100;
+    const source = programSource(options, vm);
     cpuDeadline = Date.now() + 100;
     const evaluated = vm.evalCode(source, "browser-program.js");
 

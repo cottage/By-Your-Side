@@ -82,6 +82,10 @@ export async function snapshot(
 
     const snapshotValue: SnapshotRead = {...result,tabId};
 
+    const iframeNotice = formatCrossOriginIframeNotice(display?.crossOriginIframes);
+
+    if(iframeNotice) snapshotValue.text=`${snapshotValue.text}${iframeNotice}`;
+
     if(display?.translation) snapshotValue.translation=display.translation;
 
     if(display?.marks.length) snapshotValue.marks=display.marks;
@@ -663,14 +667,97 @@ function readDecisionViewport():{x:number;y:number;width:number;height:number;te
  return {x:scrollX,y:scrollY,width:innerWidth,height:innerHeight,text:pieces.join('\n').slice(0,6000)};
 }
 
-function readPageDisplay():{translation:TranslationDisplayState|null;marks:HostDrawnMark[]} {
+interface CrossOriginIframeItem {
+  src: string;
+  title?: string;
+  width: number;
+  height: number;
+}
+
+interface CrossOriginIframeSummary {
+  total: number;
+  items: CrossOriginIframeItem[];
+}
+
+function formatCrossOriginIframeNotice(info: CrossOriginIframeSummary | undefined): string {
+  if (!info || !info.items.length) return "";
+
+  const listed = info.items.map(frame => {
+    const meta = frame.title ? `title=${JSON.stringify(frame.title)}, ${frame.width}x${frame.height}` : `${frame.width}x${frame.height}`;
+    return `${frame.src || "unknown"} (${meta})`;
+  });
+  const more = info.total > info.items.length ? `; +${info.total - info.items.length} more` : "";
+
+  return `\n[Cross-origin iframes on this page (DOM/fill tools cannot read or type inside cross-origin iframes; if the user wants to fill a payment or embedded third-party form inside one, tell them directly instead of clicking repeatedly): ${listed.join("; ")}${more}]`;
+}
+
+function readPageDisplay():{translation:TranslationDisplayState|null;marks:HostDrawnMark[];crossOriginIframes:CrossOriginIframeSummary} {
   const marks = window.__sideagent?.marksState?.() ?? [];
+  const readCrossOriginIframes = (): CrossOriginIframeSummary => {
+    const items: CrossOriginIframeItem[] = [];
+    let total = 0;
+
+    for (const frame of document.querySelectorAll("iframe")) {
+      if (frame.closest("[data-sideagent-overlay],[data-sideagent-ask]")) continue;
+      if (frame.checkVisibility?.({ checkOpacity: true, checkVisibilityCSS: true }) === false) continue;
+      const style = getComputedStyle(frame);
+      if (style.display === "none" || style.visibility === "hidden" || style.visibility === "collapse" || style.opacity === "0") continue;
+      if (frame.getClientRects().length === 0) continue;
+      const box = frame.getBoundingClientRect();
+      const width = Math.round(box.width);
+      const height = Math.round(box.height);
+      if (width < 80 || height < 40) continue;
+
+      const hasSrcdoc = frame.hasAttribute("srcdoc");
+      const rawSrc = frame.getAttribute("src")?.trim() ?? "";
+      let src = hasSrcdoc ? "srcdoc" : (!rawSrc ? "about:blank" : "");
+      let crossOrigin = false;
+
+      if (!hasSrcdoc && rawSrc) {
+        try {
+          const parsed = new URL(rawSrc, document.baseURI);
+          if (parsed.protocol === "http:" || parsed.protocol === "https:") {
+            src = `${parsed.origin}${parsed.pathname}`.slice(0, 240);
+            if (parsed.origin !== location.origin) crossOrigin = true;
+          } else if (parsed.protocol === "about:") {
+            src = `about:${parsed.pathname}`.slice(0, 240);
+          } else if (parsed.protocol === "blob:") {
+            src = (parsed.origin && parsed.origin !== "null" ? `blob:${parsed.origin}` : "blob:").slice(0, 240);
+          } else {
+            src = parsed.protocol;
+          }
+        } catch {
+          src = "";
+        }
+      }
+
+      if (!crossOrigin) {
+        try {
+          const doc = frame.contentDocument;
+          // WHY: Chromium returns null for cross-origin iframe.contentDocument instead of throwing; probing contentWindow.document detects cross-origin redirects and opaque sandboxed frames.
+          if (!doc && frame.contentWindow) void frame.contentWindow.document;
+        } catch {
+          crossOrigin = true;
+        }
+      }
+
+      if (!crossOrigin) continue;
+      total += 1;
+      if (items.length < 5) {
+        const title = (frame.getAttribute("title") || frame.getAttribute("aria-label") || "").replace(/\s+/g, " ").trim().slice(0, 120);
+        items.push(title ? { src, title, width, height } : { src, width, height });
+      }
+    }
+
+    return { total, items };
+  };
+  const crossOriginIframes = readCrossOriginIframes();
   type Block={element:HTMLElement;output?:HTMLElement;segments:Array<{node:Text;original:string;translation?:string}>};
 
   const state=(globalThis as typeof globalThis & {__bysTranslation?:{token:string;url:string;mode:'bilingual'|'translated';fontFamily:'original'|'songti';blocks:Map<HTMLElement,Block>}}).__bysTranslation;
   const url=new URL(location.href);url.hash='';
 
-  if(!state||state.url!==url.href)return {translation:null,marks};
+  if(!state||state.url!==url.href)return {translation:null,marks,crossOriginIframes};
   const blocks=[...state.blocks.values()].filter(b=>b.segments.every(s=>s.translation!==undefined));
 
   const displayValid=blocks.length>0&&blocks.every(b=>{
@@ -687,5 +774,5 @@ function readPageDisplay():{translation:TranslationDisplayState|null;marks:HostD
     return state.fontFamily!=='songti'||/Songti SC|STSong|SimSun/.test(style.fontFamily);
   });
 
-  return {translation:{document:state.token,mode:state.mode,fontFamily:state.fontFamily,translated:blocks.length,displayValid},marks};
+  return {translation:{document:state.token,mode:state.mode,fontFamily:state.fontFamily,translated:blocks.length,displayValid},marks,crossOriginIframes};
 }

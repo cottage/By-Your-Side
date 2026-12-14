@@ -612,6 +612,9 @@ export interface ToolContract {
         rect: { x: number; y: number; width: number; height: number };
         style: { backgroundColor: string; color: string; outline: string; border: string; textDecoration: string; fontWeight: string };
         scopeLabels?: string[];
+        src?: string;
+        frameTitle?: string;
+        crossOrigin?: boolean;
       }>;
     };
   };
