@@ -1,27 +1,43 @@
 import { LEAD_SESSION_ID } from "../../../../shared/protocol.js";
+import type { PageTextSource } from "../../../../shared/site-fetchers/index.js";
 import { assertNoPendingDialog } from "../page-events.js";
 import { resolveReadableTab } from "../state.js";
 import { pdfText, tabShowsPdf } from "./pdf-text.js";
+import { trySiteFetchers } from "./site-fetchers/host.js";
 
-export async function pageText(params: { tabId?: number; max?: number }, sessionId: string = LEAD_SESSION_ID): Promise<{ text: string; totalChars: number; tabId: number; url?: string; title?: string; links?: Array<{ text: string; href: string }> }> {
+export async function pageText(params: { tabId?: number; max?: number }, sessionId: string = LEAD_SESSION_ID): Promise<{ text: string; totalChars: number; tabId: number; url?: string; title?: string; links?: Array<{ text: string; href: string }>; source?: PageTextSource }> {
   const tab = await resolveReadableTab(params.tabId, sessionId);
 
   if (tab.id == null) throw new Error("工作标签页无效");
   assertNoPendingDialog(tab.id);
+  const max = params.max ?? 12_000;
 
   if (await tabShowsPdf(tab.id)) {
     const text = await pdfText(tab.id, tab.url ?? "");
-    const max = params.max ?? 12_000;
 
-    return { text: text.slice(0, max), totalChars: text.length, tabId: tab.id, url: tab.url, title: tab.title };
+    return { text: text.slice(0, max), totalChars: text.length, tabId: tab.id, url: tab.url, title: tab.title, source: "pdf" };
   }
 
-  const [result] = await chrome.scripting.executeScript({ target: { tabId: tab.id }, injectImmediately: true, world: "ISOLATED", func: readMainText, args: [params.max ?? 12_000] });
+  const fetched = await trySiteFetchers(tab, max);
+
+  if (fetched) {
+    return {
+      text: fetched.text,
+      totalChars: fetched.totalChars,
+      tabId: tab.id,
+      url: fetched.url,
+      title: fetched.title,
+      ...(fetched.links?.length ? { links: fetched.links } : {}),
+      source: "site-fetcher",
+    };
+  }
+
+  const [result] = await chrome.scripting.executeScript({ target: { tabId: tab.id }, injectImmediately: true, world: "ISOLATED", func: readMainText, args: [max] });
   const value = result?.result;
 
   if (!value) throw new Error("读不到这个页面的正文");
 
-  return { ...value, tabId: tab.id };
+  return { ...value, tabId: tab.id, source: "dom" };
 }
 
 function readMainText(max: number): { text: string; totalChars: number; url: string; title: string; links?: Array<{ text: string; href: string }> } {
