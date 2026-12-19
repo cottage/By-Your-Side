@@ -189,8 +189,8 @@ try {
   await rp.evaluate(panel, `window.__holdOffline = false; true`);
   const afterDefaultClear = await until(async () => {
     const snap = await panelSnapshot(panel);
-    return snap.empty && snap.userCount === 0 && snap.assistantCount === 0 && !snap.text.includes("默认会话重测回复") ? snap : undefined;
-  }, 15000, "停在 default 会话离线清空并重连后，default 旧消息也须清空");
+    return snap.ready && snap.empty && snap.userCount === 0 && snap.assistantCount === 0 && !snap.text.includes("默认会话重测回复") ? snap : undefined;
+  }, 15000, "停在 default 会话离线清空并重连就绪后，default 旧消息也须清空");
   evidence.afterDefaultClear = afterDefaultClear;
 
   const beforeNew = await selectedId(panel);
